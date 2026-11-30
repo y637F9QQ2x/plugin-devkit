@@ -1,0 +1,91 @@
+"""Static checks of the engineering rules on this repository (no plugin code is run)."""
+
+from __future__ import annotations
+
+import ast
+import os
+
+import pytest
+from devkit_helpers import entry_point_violations, rule_violations
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PACKAGE = "plugin_devkit"
+
+
+def _python_files(base: str) -> list[str]:
+    found = []
+    for directory, subdirectories, files in os.walk(base):
+        subdirectories[:] = [name for name in subdirectories if name != "__pycache__"]
+        found.extend(os.path.join(directory, name) for name in files if name.endswith(".py"))
+    return sorted(found)
+
+
+def _rel(path: str) -> str:
+    return os.path.relpath(path, ROOT).replace(os.sep, "/")
+
+
+def _read(path: str) -> str:
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+PACKAGE_FILES = [os.path.join(ROOT, "__init__.py")] + _python_files(os.path.join(ROOT, PACKAGE))
+CORE_FILES = _python_files(os.path.join(ROOT, PACKAGE, "core"))
+TEST_FILES = _python_files(os.path.join(ROOT, "tests"))
+
+
+def test_file_lists_are_complete():
+    names = {_rel(path) for path in PACKAGE_FILES}
+    for module in ("linter", "scaffold", "readme_checker", "release_checker"):
+        assert f"{PACKAGE}/core/{module}.py" in names
+    assert {f"{PACKAGE}/plugin.py", f"{PACKAGE}/bn_adapter.py", f"{PACKAGE}/__init__.py", "__init__.py"} <= names
+    assert len(CORE_FILES) >= 15 and TEST_FILES
+
+
+@pytest.mark.parametrize("path", PACKAGE_FILES, ids=_rel)
+def test_package_sources_follow_the_rules(path):
+    assert rule_violations(_rel(path), _read(path), PACKAGE) == []
+
+
+@pytest.mark.parametrize("path", CORE_FILES, ids=_rel)
+def test_core_never_imports_binaryninja(path):
+    tree = ast.parse(_read(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert all(alias.name.split(".")[0] != "binaryninja" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level > 0 or (node.module or "").split(".")[0] != "binaryninja"
+
+
+def test_entry_point_shape():
+    assert entry_point_violations(_read(os.path.join(ROOT, "__init__.py")), PACKAGE) == []
+
+
+@pytest.mark.parametrize("path", TEST_FILES, ids=_rel)
+def test_tests_parse_with_the_python_310_grammar(path):
+    ast.parse(_read(path), filename=path, feature_version=(3, 10))
+
+
+def test_the_fake_api_is_the_one_under_test():
+    import binaryninja
+
+    assert getattr(binaryninja, "FAKE", False)
+    assert os.path.abspath(binaryninja.__file__).startswith(os.path.join(ROOT, "tests", "fake_binaryninja"))
+
+
+@pytest.mark.parametrize("path", PACKAGE_FILES + TEST_FILES, ids=_rel)
+def test_sources_are_ascii(path):
+    # Non-ASCII text must be written as escapes: no invisible or bidi characters in source.
+    with open(path, "rb") as handle:
+        assert handle.read().isascii(), _rel(path)
+
+
+def test_templates_are_utf8_text_without_stray_carriage_returns():
+    directory = os.path.join(ROOT, PACKAGE, "templates")
+    names = sorted(os.listdir(directory))
+    assert names and all(name.endswith(".tmpl") for name in names)
+    for name in names:
+        with open(os.path.join(directory, name), "rb") as handle:
+            data = handle.read()
+        assert data.isascii(), name
+        assert b"\r" not in data.replace(b"\r\n", b""), name  # CRLF checkouts are normalised by the loader

@@ -1,0 +1,152 @@
+"""Function statistics: pure Python, no binaryninja imports."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Iterable
+
+MAX_FUNCTIONS = 1_000_000
+MAX_NAME = 4096
+
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]|~])")
+
+
+@dataclass(frozen=True)
+class FunctionInfo:
+    """What the core needs to know about one function."""
+
+    name: str
+    start: int
+    size: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str):
+            raise TypeError("name must be a str")
+        for label in ("start", "size"):
+            value = getattr(self, label)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{label} must be a non-negative int")
+
+
+@dataclass(frozen=True)
+class Summary:
+    count: int
+    total_size: int
+    largest: FunctionInfo | None
+    smallest: FunctionInfo | None
+    truncated: bool = False
+
+    @property
+    def average_size(self) -> float:
+        return self.total_size / self.count if self.count else 0.0
+
+    def to_metadata(self) -> dict[str, Any]:
+        """Plain data for ``BinaryView.store_metadata``."""
+        return {
+            "count": self.count,
+            "total_size": self.total_size,
+            "largest": _info_to_data(self.largest),
+            "smallest": _info_to_data(self.smallest),
+            "truncated": self.truncated,
+        }
+
+    @classmethod
+    def from_metadata(cls, data: Any) -> Summary:
+        """Inverse of :meth:`to_metadata`; ValueError for anything malformed."""
+        if not isinstance(data, dict):
+            raise ValueError("summary metadata must be a dict")
+        count = data.get("count")
+        total = data.get("total_size")
+        truncated = data.get("truncated", False)
+        for label, value in (("count", count), ("total_size", total)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{label} must be a non-negative int")
+        if not isinstance(truncated, bool):
+            raise ValueError("truncated must be a bool")
+        largest = _info_from_data(data.get("largest"))
+        smallest = _info_from_data(data.get("smallest"))
+        if (largest is None) != (count == 0) or (smallest is None) != (count == 0):
+            raise ValueError("largest/smallest must be present exactly when count > 0")
+        return cls(count, total, largest, smallest, truncated)
+
+
+def _info_to_data(info: FunctionInfo | None) -> dict[str, Any] | None:
+    if info is None:
+        return None
+    return {"name": info.name, "start": info.start, "size": info.size}
+
+
+def _info_from_data(data: Any) -> FunctionInfo | None:
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("function metadata must be a dict")
+    name = data.get("name")
+    if not isinstance(name, str) or len(name) > MAX_NAME:
+        raise ValueError("function name must be a str")
+    try:
+        return FunctionInfo(name, data.get("start"), data.get("size"))  # type: ignore[arg-type]
+    except TypeError as exc:
+        raise ValueError(str(exc)) from None
+
+
+def summarize(functions: Iterable[FunctionInfo], *, limit: int = MAX_FUNCTIONS) -> Summary:
+    """Count functions and find the largest and smallest (ties: lowest address)."""
+    count = 0
+    total = 0
+    largest: FunctionInfo | None = None
+    smallest: FunctionInfo | None = None
+    truncated = False
+    for info in functions:
+        if count >= limit:
+            truncated = True
+            break
+        count += 1
+        total += info.size
+        if largest is None or (info.size, -info.start) > (largest.size, -largest.start):
+            largest = info
+        if smallest is None or (info.size, info.start) < (smallest.size, smallest.start):
+            smallest = info
+    return Summary(count, total, largest, smallest, truncated)
+
+
+def escape_markdown(text: str) -> str:
+    """Escape untrusted text (function names) for a Markdown table cell."""
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = "".join(char if char.isprintable() else " " for char in text)
+    return _MARKDOWN_SPECIAL.sub(r"\\\1", text)
+
+
+def _describe(info: FunctionInfo) -> str:
+    return f"{info.name} at {info.start:#x} ({info.size:#x} bytes)"
+
+
+def render_markdown(summary: Summary, title: str) -> str:
+    lines = [f"# {escape_markdown(title)}", ""]
+    if summary.count == 0 or summary.largest is None or summary.smallest is None:
+        lines.append("The view has no functions.")
+        return "\n".join(lines) + "\n"
+    lines += [
+        "| Statistic | Value |",
+        "| --- | --- |",
+        f"| Functions | {summary.count} |",
+        f"| Total size | {summary.total_size:#x} bytes |",
+        f"| Average size | {summary.average_size:.1f} bytes |",
+        f"| Largest | {escape_markdown(_describe(summary.largest))} |",
+        f"| Smallest | {escape_markdown(_describe(summary.smallest))} |",
+    ]
+    if summary.truncated:
+        lines += ["", f"Only the first {summary.count} functions were counted."]
+    return "\n".join(lines) + "\n"
+
+
+def render_text(summary: Summary) -> str:
+    if summary.count == 0 or summary.largest is None or summary.smallest is None:
+        return "The view has no functions.\n"
+    return (
+        f"Functions: {summary.count}\n"
+        f"Total size: {summary.total_size:#x} bytes\n"
+        f"Largest: {_describe(summary.largest)}\n"
+        f"Smallest: {_describe(summary.smallest)}\n"
+    )

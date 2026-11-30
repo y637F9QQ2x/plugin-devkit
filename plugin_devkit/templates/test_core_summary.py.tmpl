@@ -1,0 +1,107 @@
+"""Function summaries: known answers, ties, caps, metadata round trips and fuzzing."""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from @@PKG@@.core.summary import FunctionInfo, Summary, escape_markdown, render_markdown, render_text, summarize
+
+FUZZ_ITERATIONS = 2000
+
+
+def test_known_answer():
+    functions = [FunctionInfo("a", 0x1000, 0x10), FunctionInfo("b", 0x2000, 0x30), FunctionInfo("c", 0x3000, 0x20)]
+    summary = summarize(functions)
+    assert (summary.count, summary.total_size) == (3, 0x60)
+    assert summary.largest == functions[1]
+    assert summary.smallest == functions[0]
+    assert summary.average_size == 32.0
+    assert not summary.truncated
+
+
+def test_ties_prefer_the_lowest_address():
+    functions = [FunctionInfo("late", 0x2000, 8), FunctionInfo("early", 0x1000, 8)]
+    summary = summarize(functions)
+    assert summary.largest is not None and summary.largest.name == "early"
+    assert summary.smallest is not None and summary.smallest.name == "early"
+
+
+def test_empty_and_limited():
+    empty = summarize([])
+    assert (empty.count, empty.largest, empty.smallest, empty.average_size) == (0, None, None, 0.0)
+    limited = summarize((FunctionInfo(f"f{i}", i, 1) for i in range(10)), limit=4)
+    assert limited.count == 4 and limited.truncated
+
+
+@pytest.mark.parametrize(
+    ("name", "start", "size", "error"),
+    [(1, 0, 0, TypeError), ("x", -1, 0, ValueError), ("x", 0, -1, ValueError), ("x", True, 0, ValueError)],
+)
+def test_function_info_validates(name, start, size, error):
+    with pytest.raises(error):
+        FunctionInfo(name, start, size)
+
+
+def test_metadata_round_trip():
+    for functions in ([], [FunctionInfo("only", 0x10, 4)], [FunctionInfo("a", 1, 2), FunctionInfo("b", 3, 9)]):
+        summary = summarize(functions)
+        assert Summary.from_metadata(summary.to_metadata()) == summary
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        [],
+        {"count": -1, "total_size": 0},
+        {"count": 1, "total_size": 1, "largest": None, "smallest": None},
+        {"count": 0, "total_size": 0, "largest": {"name": "x", "start": 0, "size": 0}, "smallest": None},
+        {"count": 1, "total_size": 1, "largest": {"name": 5, "start": 0, "size": 1}, "smallest": None},
+        {"count": 0, "total_size": 0, "truncated": "no"},
+    ],
+)
+def test_malformed_metadata_is_rejected(data):
+    with pytest.raises(ValueError):
+        Summary.from_metadata(data)
+
+
+def test_rendering_escapes_function_names():
+    summary = summarize([FunctionInfo("vector<int>::push_back*", 0x10, 4)])
+    markdown = render_markdown(summary, "Summary")
+    assert "vector&lt;int&gt;::push\\_back\\*" in markdown
+    assert "<int>" not in markdown
+    assert "Functions: 1" in render_text(summary)
+    assert "no functions" in render_markdown(summarize([]), "Summary")
+    assert "no functions" in render_text(summarize([]))
+    assert escape_markdown("a|b\nc") == "a\\|b c"
+
+
+def _random_value(rng: random.Random, depth: int = 0):
+    choice = rng.randrange(8 if depth < 3 else 5)
+    if choice == 0:
+        return rng.randrange(-5, 10)
+    if choice == 1:
+        return rng.choice(["", "x", "name", "\x00"])
+    if choice == 2:
+        return rng.choice([None, True, False, 1.5])
+    if choice == 3:
+        return rng.randrange(0, 1 << 40)
+    if choice == 4:
+        return "count"
+    if choice == 5:
+        return [_random_value(rng, depth + 1) for _ in range(rng.randrange(3))]
+    keys = ["count", "total_size", "largest", "smallest", "truncated", "name", "start", "size"]
+    return {rng.choice(keys): _random_value(rng, depth + 1) for _ in range(rng.randrange(6))}
+
+
+def test_fuzz_from_metadata_only_raises_value_error():
+    rng = random.Random(42)
+    for _ in range(FUZZ_ITERATIONS):
+        data = _random_value(rng)
+        try:
+            summary = Summary.from_metadata(data)
+        except ValueError:
+            continue
+        assert Summary.from_metadata(summary.to_metadata()) == summary

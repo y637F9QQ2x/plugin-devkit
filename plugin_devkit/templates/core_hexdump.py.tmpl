@@ -1,0 +1,74 @@
+"""Hex dumps: render bytes as text and parse that text back (pure Python).
+
+Line format: ``<16 hex digit address>: <up to 16 hex bytes, padded>  <ASCII>``.
+:func:`parse` accepts exactly what :func:`render` produces and raises
+ParseError for anything else.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .errors import ParseError
+
+WIDTH = 16
+MAX_BYTES = 1 << 20
+MAX_TEXT = (MAX_BYTES // WIDTH + 1) * 100
+_HEX_AREA = WIDTH * 3 - 1
+_ADDRESS = re.compile(r"[0-9a-f]{16}")
+_BYTE = re.compile(r"[0-9a-f]{2}")
+
+
+def _ascii(chunk: bytes) -> str:
+    return "".join(chr(byte) if 0x20 <= byte < 0x7F else "." for byte in chunk)
+
+
+def render(data: bytes, base: int = 0) -> str:
+    """The hex dump of ``data`` as if it started at address ``base``."""
+    if len(data) > MAX_BYTES:
+        raise ValueError(f"refusing to dump more than {MAX_BYTES} bytes")
+    if base < 0 or base + len(data) > 1 << 64:
+        raise ValueError("addresses must fit in 64 bits")
+    lines = []
+    for offset in range(0, len(data), WIDTH):
+        chunk = data[offset : offset + WIDTH]
+        hex_bytes = " ".join(f"{byte:02x}" for byte in chunk)
+        lines.append(f"{base + offset:016x}: {hex_bytes:<{_HEX_AREA}}  {_ascii(chunk)}")
+    return "".join(line + "\n" for line in lines)
+
+
+def parse(text: str) -> tuple[int, bytes]:
+    """``(base address, data)`` from :func:`render` output (``(0, b"")`` for no lines)."""
+    if not isinstance(text, str):
+        raise ParseError("a hex dump must be text")
+    if len(text) > MAX_TEXT:
+        raise ParseError("hex dump is too long")
+    data = bytearray()
+    base: int | None = None
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for number, line in enumerate(lines, 1):
+        if len(line) < 18 + 2 or line[16:18] != ": " or not _ADDRESS.fullmatch(line[:16]):
+            raise ParseError(f"line {number}: expected '<address>: <bytes>'")
+        address = int(line[:16], 16)
+        if base is None:
+            base = address
+        if address != base + len(data):
+            raise ParseError(f"line {number}: address {address:#x} does not follow the previous line")
+        area = line[18 : 18 + _HEX_AREA]
+        tokens = area.rstrip(" ").split(" ")
+        if not tokens or len(tokens) > WIDTH or not all(_BYTE.fullmatch(token) for token in tokens):
+            raise ParseError(f"line {number}: malformed hex bytes")
+        chunk = bytes(int(token, 16) for token in tokens)
+        if len(chunk) < WIDTH and lines[number:]:
+            raise ParseError(f"line {number}: only the last line may be short")
+        expected = f"{' '.join(tokens):<{_HEX_AREA}}  {_ascii(chunk)}"
+        if line[18:] != expected:
+            raise ParseError(f"line {number}: the ASCII column does not match the bytes")
+        data += chunk
+        if len(data) > MAX_BYTES:
+            raise ParseError("hex dump is too long")
+        if base + len(data) > 1 << 64:
+            raise ParseError(f"line {number}: addresses do not fit in 64 bits")
+    return (base or 0), bytes(data)

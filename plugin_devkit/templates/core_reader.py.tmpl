@@ -1,0 +1,75 @@
+"""Bounds-checked sequential reads over bytes.
+
+Every read returns exactly what was asked for or raises ParseError; nothing
+here raises IndexError or struct.error. Use it for every binary parser.
+"""
+
+from __future__ import annotations
+
+import struct
+
+from .errors import ParseError
+
+MAX_CSTRING = 4096
+
+
+class ByteReader:
+    """Sequential reader over an immutable copy of ``data``."""
+
+    __slots__ = ("_data", "_pos")
+
+    def __init__(self, data: bytes | bytearray | memoryview) -> None:
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError("ByteReader needs bytes, bytearray or memoryview")
+        self._data = bytes(data)
+        self._pos = 0
+
+    @property
+    def pos(self) -> int:
+        return self._pos
+
+    @property
+    def size(self) -> int:
+        return len(self._data)
+
+    @property
+    def remaining(self) -> int:
+        return len(self._data) - self._pos
+
+    def seek(self, pos: int) -> None:
+        if not isinstance(pos, int) or isinstance(pos, bool) or not 0 <= pos <= len(self._data):
+            raise ParseError(f"cannot seek to {pos!r}", self._pos)
+        self._pos = pos
+
+    def read(self, count: int) -> bytes:
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise ParseError(f"invalid read length {count!r}", self._pos)
+        if count > self.remaining:
+            raise ParseError(f"needs {count} bytes at offset {self._pos}, only {self.remaining} remain", self._pos)
+        start = self._pos
+        self._pos += count
+        return self._data[start : self._pos]
+
+    def _unpack(self, fmt: str, size: int) -> int:
+        return int(struct.unpack(fmt, self.read(size))[0])
+
+    def u8(self) -> int:
+        return self.read(1)[0]
+
+    def u16(self, big_endian: bool = False) -> int:
+        return self._unpack(">H" if big_endian else "<H", 2)
+
+    def u32(self, big_endian: bool = False) -> int:
+        return self._unpack(">I" if big_endian else "<I", 4)
+
+    def u64(self, big_endian: bool = False) -> int:
+        return self._unpack(">Q" if big_endian else "<Q", 8)
+
+    def cstring(self, limit: int = MAX_CSTRING) -> bytes:
+        """Bytes up to a NUL terminator (consumed), at most ``limit`` bytes long."""
+        end = self._data.find(b"\x00", self._pos, self._pos + limit + 1)
+        if end < 0:
+            raise ParseError(f"no NUL terminator within {limit} bytes of offset {self._pos}", self._pos)
+        value = self._data[self._pos : end]
+        self._pos = end + 1
+        return value

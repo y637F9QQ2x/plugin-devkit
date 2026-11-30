@@ -1,0 +1,86 @@
+"""ByteReader: known answers, bounds checks and a seeded fuzz run."""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from @@PKG@@.core.errors import ParseError
+from @@PKG@@.core.reader import ByteReader
+
+FUZZ_ITERATIONS = 2000
+
+
+def test_integers_little_and_big_endian():
+    reader = ByteReader(bytes.fromhex("01 0201 04030201 0807060504030201"))
+    assert reader.u8() == 0x01
+    assert reader.u16() == 0x0102
+    assert reader.u32() == 0x01020304
+    assert reader.u64() == 0x0102030405060708
+    assert reader.remaining == 0
+    big = ByteReader(bytes.fromhex("0102 01020304 0102030405060708"))
+    assert big.u16(big_endian=True) == 0x0102
+    assert big.u32(big_endian=True) == 0x01020304
+    assert big.u64(big_endian=True) == 0x0102030405060708
+
+
+def test_reads_past_the_end_raise_parse_error_without_moving():
+    reader = ByteReader(b"\x01\x02\x03")
+    with pytest.raises(ParseError) as info:
+        reader.u32()
+    assert info.value.offset == 0
+    assert reader.pos == 0
+    assert reader.read(3) == b"\x01\x02\x03"
+    with pytest.raises(ParseError):
+        reader.u8()
+
+
+def test_invalid_arguments():
+    reader = ByteReader(b"abc")
+    for bad in (-1, True, 1.5):
+        with pytest.raises(ParseError):
+            reader.read(bad)
+    for bad in (-1, 4, True):
+        with pytest.raises(ParseError):
+            reader.seek(bad)
+    with pytest.raises(TypeError):
+        ByteReader("text")  # type: ignore[arg-type]
+
+
+def test_seek_and_cstring():
+    reader = ByteReader(b"hello\x00world\x00tail")
+    assert reader.cstring() == b"hello"
+    assert reader.cstring() == b"world"
+    with pytest.raises(ParseError):
+        reader.cstring()
+    reader.seek(0)
+    with pytest.raises(ParseError):
+        reader.cstring(limit=3)  # the terminator is further away than the limit
+    assert reader.cstring(limit=5) == b"hello"
+    assert reader.size == 16
+
+
+def test_fuzz_only_parse_errors_escape():
+    rng = random.Random(42)
+    operations = ("u8", "u16", "u32", "u64", "cstring", "read", "seek")
+    for _ in range(FUZZ_ITERATIONS):
+        data = bytes(rng.getrandbits(8) for _ in range(rng.randrange(0, 40)))
+        reader = ByteReader(data)
+        for _ in range(rng.randrange(1, 12)):
+            name = rng.choice(operations)
+            try:
+                if name == "read":
+                    value = reader.read(rng.randrange(-2, 50))
+                    assert isinstance(value, bytes)
+                elif name == "seek":
+                    reader.seek(rng.randrange(-5, 50))
+                elif name == "cstring":
+                    reader.cstring(limit=rng.randrange(0, 20))
+                elif name in ("u16", "u32", "u64"):
+                    getattr(reader, name)(big_endian=rng.random() < 0.5)
+                else:
+                    reader.u8()
+            except ParseError:
+                pass
+            assert 0 <= reader.pos <= len(data)

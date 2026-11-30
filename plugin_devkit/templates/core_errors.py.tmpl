@@ -1,0 +1,15 @@
+"""Exceptions the core raises on purpose."""
+
+from __future__ import annotations
+
+
+class CoreError(Exception):
+    """Base class of every error the core raises on purpose."""
+
+
+class ParseError(CoreError, ValueError):
+    """Malformed input; ``offset`` locates the problem when it is known."""
+
+    def __init__(self, message: str, offset: int | None = None) -> None:
+        super().__init__(message)
+        self.offset = offset

@@ -1,0 +1,114 @@
+"""bn_adapter converts Binary Ninja objects into core models and applies results back."""
+
+from __future__ import annotations
+
+import binaryninja as bn
+
+from @@PKG@@ import bn_adapter as adapter
+from @@PKG@@.core.summary import FunctionInfo, summarize
+
+
+def _view() -> bn.FakeBinaryView:
+    view = bn.FakeBinaryView(bytes(0x400), start=0x1000)
+    view.add_function(0x1100, name="helper", size=0x10)
+    view.add_function(0x1000, name="entry", size=0x40)
+    return view
+
+
+def test_collect_functions_converts_and_sorts():
+    assert adapter.collect_functions(_view()) == [
+        FunctionInfo("entry", 0x1000, 0x40),
+        FunctionInfo("helper", 0x1100, 0x10),
+    ]
+
+
+def test_collect_functions_skips_broken_functions():
+    view = _view()
+    view.add_function(0x1200, name="broken", size=0x8).total_bytes = -1
+    view.add_function(0x1300, name="weird", size=0x8).total_bytes = "many"
+    assert [info.name for info in adapter.collect_functions(view)] == ["entry", "helper"]
+
+
+def test_summary_round_trips_through_view_metadata():
+    view = _view()
+    summary = summarize(adapter.collect_functions(view))
+    adapter.store_summary(view, summary)
+    assert view.query_metadata(adapter.METADATA_KEY)["count"] == 2
+    assert adapter.load_summary(view) == summary
+
+
+def test_load_summary_without_or_with_malformed_metadata():
+    view = _view()
+    assert adapter.load_summary(view) is None
+    view.store_metadata(adapter.METADATA_KEY, {"count": "many"})
+    assert adapter.load_summary(view) is None
+    view.store_metadata(adapter.METADATA_KEY, [1, 2, 3])
+    assert adapter.load_summary(view) is None
+
+
+@@IF settings@@
+def test_comment_largest_is_one_undo_step():
+    view = _view()
+    summary = summarize(adapter.collect_functions(view))
+    assert adapter.comment_largest(view, summary) is True
+    assert view.get_comment_at(0x1000) == "Largest function (64 bytes)"
+    assert view.undo() is True
+    assert view.get_comment_at(0x1000) == ""
+    assert adapter.comment_largest(view, summarize([])) is False
+
+
+def test_bool_setting_falls_back_to_the_default(monkeypatch):
+    assert adapter.get_bool_setting("missing.key", True) is False  # unknown keys read as false
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("settings unavailable")
+
+    monkeypatch.setattr(bn.Settings, "get_bool", broken)
+    assert adapter.get_bool_setting("missing.key", True) is True
+
+
+@@ENDIF@@
+@@IF address@@
+def test_read_bytes_clamps_to_the_view():
+    view = bn.FakeBinaryView(bytes(range(16)), start=0x1000)
+    assert adapter.read_bytes(view, 0x100C, 8) == bytes([12, 13, 14, 15])
+    assert adapter.read_bytes(view, 0x2000, 8) == b""
+    assert adapter.read_bytes(view, 0x1000, 0) == b""
+
+
+def test_text_report_in_the_ui_and_headless():
+    adapter.show_text_report("T", "text")
+    assert bn.reports[-1] == {"kind": "text", "title": "T", "contents": "text", "plaintext": "text"}
+    bn.set_ui_enabled(False)
+    adapter.show_text_report("T", "headless text")
+    assert bn.logged("info", "headless text")
+
+
+@@ENDIF@@
+def test_markdown_report_in_the_ui_and_headless():
+    adapter.show_report("T", "# md", "plain")
+    assert bn.reports[-1] == {"kind": "markdown", "title": "T", "contents": "# md", "plaintext": "plain"}
+    assert bn.main_thread_calls  # reports are shown from the main thread
+    bn.set_ui_enabled(False)
+    adapter.show_report("T", "# md", "headless plain")
+    assert bn.logged("info", "headless plain")
+    assert len(bn.reports) == 1
+
+
+def test_log_falls_back_to_the_one_argument_api(monkeypatch):
+    seen = []
+
+    def old_log_info(message):
+        seen.append(message)
+
+    monkeypatch.setattr(bn, "log_info", old_log_info)
+    adapter.log_info("hello")
+    assert seen == ["hello"]
+
+
+def test_ui_check_survives_a_broken_api(monkeypatch):
+    def broken():
+        raise RuntimeError("no core")
+
+    monkeypatch.setattr(bn, "core_ui_enabled", broken)
+    assert adapter.ui_enabled() is False

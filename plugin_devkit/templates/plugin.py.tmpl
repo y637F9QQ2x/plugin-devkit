@@ -1,0 +1,176 @@
+"""Registration with Binary Ninja: plugin commands and settings."""
+
+from __future__ import annotations
+
+import functools
+@@IF settings@@
+import json
+@@ENDIF@@
+import threading
+import traceback
+from typing import Any, Callable
+
+import binaryninja as bn
+
+from . import bn_adapter as adapter
+@@IF address@@
+from .core.hexdump import render as render_hexdump
+@@ENDIF@@
+from .core.summary import render_markdown, render_text, summarize
+
+TITLE = @@NAME_PY@@
+MENU = @@MENU_PY@@
+@@IF type_ui@@
+UI_ACTION = MENU + "Copy Function Summary"
+@@ENDIF@@
+@@IF settings@@
+SETTINGS_GROUP = "@@PKG@@"
+SETTING_COMMENT_LARGEST = "@@PKG@@.commentLargest"
+SETTINGS: tuple[tuple[str, dict[str, Any]], ...] = (
+    (
+        SETTING_COMMENT_LARGEST,
+        {
+            "title": "Comment the Largest Function",
+            "type": "boolean",
+            "default": False,
+            "description": "After summarizing, add a comment at the entry of the largest function.",
+            "ignore": ["SettingsProjectScope", "SettingsResourceScope"],
+        },
+    ),
+)
+@@ENDIF@@
+@@IF address@@
+DUMP_BYTES = 64
+@@ENDIF@@
+
+_REGISTERED = False
+_LOCK = threading.Lock()
+
+
+def _guarded(title: str) -> Callable[[Callable[..., None]], Callable[..., None]]:
+    """Commands must never raise into Binary Ninja: log the traceback instead."""
+
+    def decorate(func: Callable[..., None]) -> Callable[..., None]:
+        @functools.wraps(func)
+        def wrapper(*args: Any) -> None:
+            try:
+                func(*args)
+            except Exception:
+                adapter.log_error(f"{title} failed:\n{traceback.format_exc()}")
+
+        return wrapper
+
+    return decorate
+
+
+def _summarize(bv: Any) -> None:
+    summary = summarize(adapter.collect_functions(bv))
+    adapter.store_summary(bv, summary)
+@@IF settings@@
+    if adapter.get_bool_setting(SETTING_COMMENT_LARGEST, False):
+        adapter.comment_largest(bv, summary)
+@@ENDIF@@
+    adapter.show_report(f"{TITLE}: Function Summary", render_markdown(summary, "Function Summary"), render_text(summary))
+
+
+@@IF background@@
+class _SummaryTask(bn.BackgroundTaskThread):
+    """Summarizing walks every function, so it runs off the UI thread."""
+
+    def __init__(self, bv: Any) -> None:
+        bn.BackgroundTaskThread.__init__(self, f"{TITLE}: summarizing functions...", False)
+        self.bv = bv
+
+    def run(self) -> None:
+        try:
+            _summarize(self.bv)
+        except Exception:
+            adapter.log_error(f"Summarize Functions failed:\n{traceback.format_exc()}")
+        finally:
+            self.finish()
+
+
+@_guarded("Summarize Functions")
+def summarize_functions(bv: Any) -> None:
+    _SummaryTask(bv).start()
+@@ELSE@@
+@_guarded("Summarize Functions")
+def summarize_functions(bv: Any) -> None:
+    _summarize(bv)
+@@ENDIF@@
+
+
+@@IF address@@
+@_guarded("Hex Dump Here")
+def hex_dump_here(bv: Any, address: int) -> None:
+    data = adapter.read_bytes(bv, address, DUMP_BYTES)
+    if not data:
+        adapter.log_info(f"{TITLE}: no bytes at {address:#x}")
+        return
+    adapter.show_text_report(f"{TITLE}: Hex Dump at {address:#x}", render_hexdump(data, address))
+
+
+@@ENDIF@@
+@@IF type_ui@@
+def _has_view(context: Any) -> bool:
+    return getattr(context, "binaryView", None) is not None
+
+
+@_guarded("Copy Function Summary")
+def copy_summary(context: Any) -> None:
+    bv = getattr(context, "binaryView", None)
+    if bv is None:
+        return
+    adapter.copy_to_clipboard(render_text(summarize(adapter.collect_functions(bv))))
+
+
+def _register_ui() -> None:
+    """A UI action (also in the command palette) that copies the summary to the clipboard."""
+    ui = adapter.load_ui()
+    if ui is None:
+        return  # headless: binaryninjaui cannot be imported
+    ui.UIAction.registerAction(UI_ACTION)
+    ui.UIActionHandler.globalActions().bindAction(UI_ACTION, ui.UIAction(copy_summary, _has_view))
+    ui.Menu.mainMenu("Plugins").addAction(UI_ACTION, "Plugins")
+
+
+@@ENDIF@@
+@@IF settings@@
+def _register_settings() -> None:
+    settings = bn.Settings()
+    settings.register_group(SETTINGS_GROUP, TITLE)
+    for key, properties in SETTINGS:
+        if not settings.contains(key):
+            settings.register_setting(key, json.dumps(properties))
+
+
+@@ENDIF@@
+def register() -> bool:
+    """Register everything once; later calls do nothing and return False."""
+    global _REGISTERED
+    with _LOCK:
+        if _REGISTERED:
+            return False
+        _REGISTERED = True
+@@IF settings@@
+        _register_settings()
+@@ENDIF@@
+        bn.PluginCommand.register(
+            MENU + "Summarize Functions",
+            "Count the functions of this view and report their sizes",
+            summarize_functions,
+        )
+@@IF address@@
+        bn.PluginCommand.register_for_address(
+            MENU + "Hex Dump Here",
+            "Show the bytes at the selected address as a hex dump",
+            hex_dump_here,
+        )
+@@ENDIF@@
+@@IF type_ui@@
+        try:
+            _register_ui()
+        except Exception:
+            adapter.log_error(f"registering the UI action failed:\n{traceback.format_exc()}")
+@@ENDIF@@
+        return True

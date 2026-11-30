@@ -1,0 +1,149 @@
+"""The entry point must work under whatever folder name Binary Ninja installs it as."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+import uuid
+
+import binaryninja as bn
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MENU = @@MENU_PY@@
+EXPECTED = [
+    MENU + "Summarize Functions",
+@@IF address@@
+    MENU + "Hex Dump Here",
+@@ENDIF@@
+]
+
+
+def _load_root(name: str):
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(ROOT, "__init__.py"), submodule_search_locations=[ROOT]
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def package_name():
+    name = "installed_" + uuid.uuid4().hex[:12]
+    yield name
+    for key in [key for key in sys.modules if key == name or key.startswith(name + ".")]:
+        del sys.modules[key]
+
+
+def _plugin(package_name: str):
+    return sys.modules[f"{package_name}.@@PKG@@.plugin"]
+
+
+def test_commands_register_under_a_random_package_name(package_name):
+    _load_root(package_name)
+    assert bn.PluginCommand.names() == EXPECTED
+    assert _plugin(package_name)._REGISTERED is True
+    # The modules really live under the random name: nothing is hardcoded.
+    assert f"{package_name}.@@PKG@@.core.summary" in sys.modules
+    assert f"{package_name}.@@PKG@@.bn_adapter" in sys.modules
+
+
+def test_second_register_call_is_a_no_op(package_name):
+    _load_root(package_name)
+    before = list(bn.PluginCommand.registered)
+    assert _plugin(package_name).register() is False
+    assert bn.PluginCommand.registered == before
+
+
+def test_missing_binaryninja_is_tolerated(package_name, monkeypatch):
+    monkeypatch.setitem(sys.modules, "binaryninja", None)
+    _load_root(package_name)  # the ImportError is swallowed by the entry point
+    assert bn.PluginCommand.registered == []
+
+
+@@IF settings@@
+def test_settings_are_registered(package_name):
+    _load_root(package_name)
+    assert bn.Settings.groups == {"@@PKG@@": @@NAME_PY@@}
+    assert bn.Settings().contains("@@PKG@@.commentLargest")
+    assert bn.Settings().get_bool("@@PKG@@.commentLargest") is False
+
+
+@@ENDIF@@
+def test_summarize_command_end_to_end(package_name):
+    _load_root(package_name)
+    view = bn.FakeBinaryView(bytes(0x400), start=0x1000)
+    view.add_function(0x1000, name="entry", size=0x40)
+    view.add_function(0x1100, name="big", size=0x100)
+    command = bn.PluginCommand.find(MENU + "Summarize Functions")
+    command["action"](view)
+    assert view.query_metadata("@@PKG@@.summary")["count"] == 2
+    assert "big at 0x1100" in bn.reports[-1]["contents"]
+@@IF background@@
+    assert len(bn.BackgroundTaskThread.started) == 1
+    assert bn.BackgroundTaskThread.started[0].finished
+@@ENDIF@@
+@@IF settings@@
+    assert view.get_comment_at(0x1100) == ""
+    assert bn.Settings().set_bool("@@PKG@@.commentLargest", True)
+    command["action"](view)
+    assert view.get_comment_at(0x1100) == "Largest function (256 bytes)"
+@@ENDIF@@
+
+
+def test_headless_summary_goes_to_the_log(package_name):
+    _load_root(package_name)
+    bn.set_ui_enabled(False)
+    view = bn.FakeBinaryView(bytes(0x100), start=0x1000)
+    bn.PluginCommand.find(MENU + "Summarize Functions")["action"](view)
+    assert bn.reports == []
+    assert bn.logged("info", "The view has no functions.")
+
+
+@@IF address@@
+def test_hex_dump_command(package_name):
+    _load_root(package_name)
+    view = bn.FakeBinaryView(bytes(range(256)), start=0x1000)
+    command = bn.PluginCommand.find(MENU + "Hex Dump Here")
+    command["action"](view, 0x1010)
+    assert bn.reports[-1]["kind"] == "text"
+    assert bn.reports[-1]["contents"].startswith("0000000000001010: 10 11 12 13")
+    command["action"](view, 0x9000)
+    assert bn.logged("info", "no bytes at 0x9000")
+
+
+@@ENDIF@@
+@@IF type_ui@@
+def test_ui_action_copies_the_summary(package_name, monkeypatch):
+    import binaryninjaui as ui
+
+    _load_root(package_name)
+    name = MENU + "Copy Function Summary"
+    assert ui.UIAction.isActionRegistered(name)
+    assert name in ui.Menu.mainMenu("Plugins").action_names()
+    copied: list[str] = []
+    monkeypatch.setattr(sys.modules[f"{package_name}.@@PKG@@.bn_adapter"], "copy_to_clipboard", copied.append)
+    view = bn.FakeBinaryView(bytes(0x100), start=0x1000)
+    view.add_function(0x1000, name="entry", size=0x10)
+    handler = ui.UIActionHandler.globalActions()
+    assert handler.executeAction(name, ui.UIActionContext(binaryView=view)) is True
+    assert copied and copied[-1].startswith("Functions: 1")
+    assert handler.executeAction(name, ui.UIActionContext()) is False  # no view: the action is disabled
+
+
+def test_ui_action_is_skipped_headless(package_name):
+    bn.set_ui_enabled(False)
+    _load_root(package_name)
+    assert "binaryninjaui" not in sys.modules
+    assert bn.PluginCommand.names() == EXPECTED
+
+
+@@ENDIF@@
+def test_failing_commands_are_logged_not_raised(package_name):
+    _load_root(package_name)
+    bn.PluginCommand.find(MENU + "Summarize Functions")["action"](object())  # not a view
+    assert bn.logged("error", "Summarize Functions failed")

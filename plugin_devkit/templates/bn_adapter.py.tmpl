@@ -1,0 +1,138 @@
+"""The bridge to Binary Ninja: converts its objects into core models and applies
+core results back to the view. Only this module and plugin.py import binaryninja.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import binaryninja as bn
+
+from .core.summary import FunctionInfo, Summary
+
+LOGGER = @@NAME_PY@@
+METADATA_KEY = "@@PKG@@.summary"
+
+
+def _log(function_name: str, message: str) -> None:
+    function = getattr(bn, function_name)
+    try:
+        function(message, LOGGER)
+    except TypeError:  # older API without a logger name
+        function(message)
+
+
+def log_info(message: str) -> None:
+    _log("log_info", message)
+
+
+def log_error(message: str) -> None:
+    _log("log_error", message)
+
+
+def ui_enabled() -> bool:
+    try:
+        return bool(bn.core_ui_enabled())
+    except Exception:
+        return False
+
+
+@@IF type_ui@@
+def load_ui() -> Any:
+    """The binaryninjaui module in the Binary Ninja UI, or None when headless.
+
+    binaryninjaui must be imported before PySide6: it sets up the Qt libraries
+    that PySide6 then uses.
+    """
+    if not ui_enabled():
+        return None
+    try:
+        import binaryninjaui
+    except Exception:  # binaryninjaui refuses to load when Binary Ninja runs headless
+        return None
+    return binaryninjaui
+
+
+def copy_to_clipboard(text: str) -> None:
+    load_ui()  # binaryninjaui first, then PySide6
+    from PySide6.QtGui import QGuiApplication
+
+    QGuiApplication.clipboard().setText(text)
+
+
+@@ENDIF@@
+@@IF settings@@
+def get_bool_setting(key: str, default: bool) -> bool:
+    try:
+        return bool(bn.Settings().get_bool(key))
+    except Exception:
+        return default
+
+
+@@ENDIF@@
+def collect_functions(bv: Any) -> list[FunctionInfo]:
+    """A FunctionInfo for every function, sorted by address; broken entries are skipped."""
+    infos = []
+    for function in list(bv.functions):
+        try:
+            infos.append(FunctionInfo(str(function.name), int(function.start), int(function.total_bytes)))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    infos.sort(key=lambda info: (info.start, info.name))
+    return infos
+
+
+def store_summary(bv: Any, summary: Summary) -> None:
+    bv.store_metadata(METADATA_KEY, summary.to_metadata())
+
+
+def load_summary(bv: Any) -> Summary | None:
+    """The summary stored by :func:`store_summary`, or None if absent or malformed."""
+    try:
+        data = bv.query_metadata(METADATA_KEY)
+    except KeyError:
+        return None
+    try:
+        return Summary.from_metadata(data)
+    except (TypeError, ValueError):
+        return None
+
+
+@@IF settings@@
+def comment_largest(bv: Any, summary: Summary) -> bool:
+    """Comment the entry of the largest function, as one undoable action."""
+    largest = summary.largest
+    if largest is None:
+        return False
+    with bv.undoable_transaction():
+        bv.set_comment_at(largest.start, f"Largest function ({largest.size} bytes)")
+    return True
+
+
+@@ENDIF@@
+@@IF address@@
+def read_bytes(bv: Any, address: int, count: int) -> bytes:
+    """Up to ``count`` bytes at ``address`` (fewer at the end of the view)."""
+    if count <= 0:
+        return b""
+    return bytes(bv.read(address, count) or b"")
+
+
+def show_text_report(title: str, text: str) -> None:
+    if ui_enabled():
+        bn.show_plain_text_report(title, text)
+    else:
+        log_info(text)
+
+
+@@ENDIF@@
+def show_report(title: str, markdown: str, plaintext: str) -> None:
+    """A Markdown report in the UI; the plain text in the log when headless."""
+    if not ui_enabled():
+        log_info(plaintext)
+        return
+    runner = getattr(bn, "execute_on_main_thread", None)
+    if callable(runner):
+        runner(lambda: bn.show_markdown_report(title, markdown, plaintext))
+    else:
+        bn.show_markdown_report(title, markdown, plaintext)

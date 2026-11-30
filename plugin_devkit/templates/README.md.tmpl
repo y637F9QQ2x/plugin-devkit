@@ -1,0 +1,61 @@
+# @@NAME@@
+
+@@DESCRIPTION@@
+
+## Features
+
+- **Summarize Functions** (*Plugins > @@NAME@@ > Summarize Functions*): counts the functions of the
+  open view, reports their total, average, largest and smallest sizes, and stores the summary in the
+  view's metadata under the key `@@PKG@@.summary`.
+@@IF background@@
+  The work runs in a background task.
+@@ENDIF@@
+@@IF settings@@
+- **Comment the Largest Function** (setting *@@NAME@@ > Comment the Largest Function*, off by
+  default): when enabled, the summary also comments the entry of the largest function, as one
+  undoable action.
+@@ENDIF@@
+@@IF address@@
+- **Hex Dump Here** (*Plugins > @@NAME@@ > Hex Dump Here* on an address): shows the 64 bytes at the
+  address as a hex dump.
+@@ENDIF@@
+@@IF type_ui@@
+- **Copy Function Summary** (*Plugins > @@NAME@@ > Copy Function Summary*, also in the command
+  palette): copies the summary of the current view to the clipboard. It exists only in the Binary
+  Ninja UI.
+@@ENDIF@@
+
+## Usage
+
+1. Open a binary in Binary Ninja.
+2. Choose *Plugins > @@NAME@@ > Summarize Functions*.
+
+## Installation
+
+Install it through the Extension Manager, or clone this repository into the Binary Ninja user
+plugin folder.
+@@IF requirements@@
+The Extension Manager installs the Python packages listed in `requirements.txt`; after a manual
+clone, install them yourself with the Python that Binary Ninja uses.
+@@ENDIF@@
+
+## Development
+
+The logic in `@@PKG@@/core/` is pure Python and never imports `binaryninja`. The tests run against
+the fake `binaryninja` module in `tests/fake_binaryninja/`, so they need no Binary Ninja
+installation:
+
+```sh
+python -m pip install pytest
+python -m pytest
+```
+@@IF release@@
+
+To publish a release, run the *Release* workflow from the repository's Actions tab: it runs the
+tests, then the official Vector35/plugin_actions action bumps `version` in `plugin.json`, tags
+the commit and creates the GitHub release that the Extension Manager reads.
+@@ENDIF@@
+
+## License
+
+MIT, see the LICENSE file.
