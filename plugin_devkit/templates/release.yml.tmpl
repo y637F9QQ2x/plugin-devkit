@@ -1,19 +1,15 @@
-# Cut a new release of this Binary Ninja plugin with the official release action.
+# Publishes a release of this plugin through the official Vector35/plugin_actions action.
 #
-# GitHub UI: Actions -> "Release" -> "Run workflow". Leave the version box empty
-# to bump the last number of the current version (1.3.5 -> 1.3.6), or type an
-# explicit version such as 2.0.0. The description box is optional: fill it in to
-# write the release notes yourself, or leave it blank to have GitHub generate
-# them from the commits since the last release. Tick dry-run to see which
-# version would be released without publishing anything.
+# Start it by hand: on GitHub open Actions, pick "Release" and press "Run workflow"
+# (or run `gh workflow run release.yml`, adding `-f version=2.0.0` to choose the
+# version). The three inputs below are passed straight to the action, which
+# documents them in its README: an empty version lets the action pick the next one
+# from plugin.json, an empty description lets GitHub write the release notes, and
+# dry-run only reports what would be released.
 #
-# From the command line: gh workflow run release.yml -f version=2.0.0
-#
-# Vector35/plugin_actions validates and normalizes plugin.json, commits the new
-# version, tags that commit with the bare version (for example 1.3.6), refuses a
-# version that is not greater than the released one, and publishes the GitHub
-# release the Extension Manager reads. The tests run first; a failure stops the
-# release.
+# The tests run first and must pass. The action then updates the version in
+# plugin.json, commits and tags that commit with the bare version (for example
+# 1.3.6) and creates the GitHub release that the Extension Manager reads.
 
 name: Release
 
@@ -21,27 +17,27 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "New version (leave blank to bump the last number, e.g. 1.3.5 -> 1.3.6)"
+        description: "Version to release (empty: the action chooses the next one)"
         required: false
         default: ""
         type: string
       description:
-        description: "Release description (leave blank to generate notes from the commits)"
+        description: "Release notes (empty: GitHub writes them from the commits)"
         required: false
         default: ""
         type: string
       dry-run:
-        description: "Validate only: report the version that would be released without publishing anything"
+        description: "Only report the version that would be released"
         required: false
         default: false
         type: boolean
 
-# The built-in GITHUB_TOKEN needs write access to push the version commit and the
-# tag and to create the release.
+# Writing the version commit, the tag and the release needs write access to the
+# repository; the built-in GITHUB_TOKEN has it with this setting.
 permissions:
   contents: write
 
-# Never let two releases run at once; they would race on the same branch.
+# One release at a time: a second run waits instead of racing the first.
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
@@ -65,7 +61,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      # No checkout step: the action checks out the default branch with every tag itself.
+      # The action checks the repository out itself (with every tag), so there is no checkout step here.
       - name: Release
         uses: Vector35/plugin_actions@v1
         with:

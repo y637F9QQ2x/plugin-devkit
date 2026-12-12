@@ -47,6 +47,12 @@ cannot inject markup or remote images.
 Severities: an *error* fails the check, a *warning* fails it only with the setting *Treat Warnings
 as Errors* (or `--strict`), and *info* never fails it.
 
+## Installation
+
+Install Author Devkit from the Extension Manager (*Plugins > Manage Extensions*), or clone this
+repository into the user plugins folder and restart Binary Ninja. It needs no Python packages
+besides the standard library.
+
 ## Usage
 
 1. Choose *Plugins > Author Devkit > Lint Plugin Folder...* and select the folder that contains
@@ -126,11 +132,11 @@ fails it until the next version is tagged.
 
 Under *Settings > Author Devkit*:
 
-| Setting | Default | Effect |
-| --- | --- | --- |
-| Treat Warnings as Errors | off | Reports fail on warnings too. |
-| Compare with the Running Build | on | Warn when `minimumbinaryninjaversion` is newer, or `maximumbinaryninjaversion` older, than the running Binary Ninja. |
-| Default Author | empty | Filled in as the author by *New Plugin Scaffold...*. |
+| Setting | Key | Default | Effect |
+| --- | --- | --- | --- |
+| Treat Warnings as Errors | `plugin_devkit.warningsAsErrors` | off | Reports fail on warnings too. |
+| Compare with the Running Build | `plugin_devkit.compareRunningBuild` | on | Warn when `minimumbinaryninjaversion` is newer, or `maximumbinaryninjaversion` older, than the running Binary Ninja. |
+| Default Author | `plugin_devkit.defaultAuthor` | empty | Filled in as the author by *New Plugin Scaffold...*. |
 
 ## The scaffold
 
@@ -138,12 +144,12 @@ A generated repository follows this layout (`<pkg>` is the package name):
 
 | Path | Contents |
 | --- | --- |
-| `__init__.py` | The entry point: `try: from .<pkg>.plugin import register as _r; _r() except ImportError: pass` |
+| `__init__.py` | The entry point: `try: from .<pkg>.plugin import register as _r; _r()`, then `except ImportError as _exc:` re-raises the error unless the module that is missing is `binaryninja` itself (the folder imported outside Binary Ninja), so a real import bug in the plugin is not hidden |
 | `<pkg>/core/` | Pure Python, no `binaryninja` imports: `ParseError`, a bounds-checked `ByteReader`, and a function-summary model |
 | `<pkg>/bn_adapter.py` | Converts Binary Ninja functions into core models and writes results back (metadata, comments) |
 | `<pkg>/plugin.py` | `register()`, idempotent through a `_REGISTERED` flag, adding a *Summarize Functions* command |
 | `tests/` | `conftest.py`, the fake `binaryninja` module, and tests for the manifest, registration under a random package name, the adapter and the core (with seeded 2000-iteration fuzz runs) |
-| `plugin.json`, `LICENSE`, `README.md`, `pyproject.toml`, `.gitignore` | Metadata version 2, MIT license, pytest configuration |
+| `plugin.json`, `LICENSE`, `README.md`, `pyproject.toml`, `.gitignore`, `.gitattributes` | Metadata version 2, MIT license, pytest configuration, LF line endings on every platform |
 
 Optional parts (in the form they are checkboxes, all ticked except `requirements`; on the command
 line all are selected unless `--features` says otherwise):
@@ -153,15 +159,16 @@ line all are selected unless `--features` says otherwise):
 | `settings` | A settings group with one boolean setting that the summary command reads |
 | `background` | Runs the summary command in a `BackgroundTaskThread` |
 | `address` | A *Hex Dump Here* address command and a hex dump renderer/parser with round-trip tests |
-| `release` | `.github/workflows/release.yml`: the official `Vector35/plugin_actions` release workflow (run by hand from the Actions tab; it bumps the version, tags the bare version and publishes the release), after a job that runs the tests |
-| `ci` | `.github/workflows/ci.yml`, which runs the tests on Python 3.10 to 3.13 and lints the plugin with Author Devkit (the job in [Command line](#command-line)) |
+| `release` | `.github/workflows/release.yml`: a release workflow that runs the official `Vector35/plugin_actions` action (started by hand from the Actions tab; the action bumps the version, tags the bare version and publishes the release), after a job that runs the tests |
+| `ci` | `.github/workflows/ci.yml`, which runs the tests on Python 3.10 to 3.13 and lints the plugin with Author Devkit (the job in [Command line](#command-line), pinned with `ref:` to the Author Devkit release that generated it) |
 | `requirements` | `requirements.txt`, from which the Extension Manager installs Python dependencies (selected automatically when dependencies are given) |
 
 The plugin type is written to `plugin.json`. A `ui` plugin also gets a *Copy Function Summary* UI
 action (in the Plugins menu and the command palette) that imports `binaryninjaui` before
-`PySide6`, and a fake `binaryninjaui` module for its tests. The generated `plugin.json` leaves out
-`installinstructions` (not shown since Binary Ninja 4.1) and `dependencies` (Python dependencies
-come from `requirements.txt`).
+`PySide6`, and a fake `binaryninjaui` module for its tests. In the generated `plugin.json`,
+`installinstructions` holds for each platform only the sentence that points to the Extension
+Manager (the field is not shown since Binary Ninja 4.1), and `dependencies` is empty (Python
+dependencies come from `requirements.txt`).
 
 The fake `binaryninja` module that the scaffold writes is the same file this repository's own
 tests run against. It models `PluginCommand` (every registration type, including
@@ -228,7 +235,7 @@ action: a value over its length limit makes the plugin fail to import instead of
 | `platforms-duplicate` | warning | platforms repeats a value |
 | `installinstructions-invalid-key` | warning | installinstructions has a key that is not a platform |
 | `installinstructions-unlisted-platform` | info | installinstructions names a platform that platforms lacks |
-| `obsolete-installinstructions` | info | installinstructions has text, which is not shown since Binary Ninja 4.1 |
+| `obsolete-installinstructions` | info | installinstructions has text other than the Extension Manager sentence, which is not shown since Binary Ninja 4.1 |
 | `dependencies-invalid-key` | warning | dependencies has a key other than pip, apt, installers, other |
 | `version-invalid` | error | version is not a version string |
 | `version-too-long` | error | version is longer than 16 characters |
@@ -249,8 +256,7 @@ action: a value over its length limit makes the plugin fail to import instead of
 | `license-mismatch` | error | license.text differs from the LICENSE file |
 | `license-whitespace` | warning | license.text differs from LICENSE only in whitespace |
 | `license-name-mismatch` | warning | license.name names a license or version whose text LICENSE lacks |
-| `license-name-not-spdx` | info | license.name is not an SPDX license identifier |
-| `license-name-spdx-deprecated` | info | license.name uses a deprecated SPDX identifier |
+| `license-name-not-spdx` | info | license.name is not written as an SPDX license expression |
 | `readme-missing` | warning | no README.md, and longdescription is too short to be shown |
 | `image-empty-url` | error | an image has an empty URL |
 | `image-relative` | error | an image uses a relative URL |
@@ -316,6 +322,8 @@ action: a value over its length limit makes the plugin fail to import instead of
 | `release-tag-skipped` | info | no valid version, so no tag was checked |
 | `release-version-refused` | error | the release action and server refuse the version form |
 | `release-tag-missing` | error | no git tag releases the plugin.json version |
+| `release-tag-misnamed` | warning | a version-named tag carries a plugin.json with another version |
+| `release-tags-truncated` | info | more tags than the scan cap; only the newest version tags were checked |
 | `release-tag-pending` | info | the release workflow will create the tag for the version |
 | `release-tags-incomplete` | info | a shallow or tagless clone may lack the tags of earlier releases |
 | `release-tag-unverified` | info | the version tag could not be compared with HEAD |
@@ -346,9 +354,48 @@ heading containing *license*, *licence*, *licensing* or *copyright*.
 - The release check recognizes workflows that use `Vector35/plugin_actions`, `gh release create`
   or a common release action; it does not run them.
 - `license-name-mismatch` knows the MIT, Apache, GPL, LGPL, AGPL, BSD, ISC, MPL and Unlicense
-  texts (including their versions); other license names are not compared with the LICENSE file.
+  texts (including their versions) by a few identifying words of each, such as the title and
+  version line; other license names are not compared with the LICENSE file.
+- `license-name-not-spdx` checks only the form of an SPDX license expression (identifiers,
+  `AND`, `OR`, `WITH`, parentheses and `LicenseRef-` references), as the SPDX specification
+  defines it. The SPDX License List itself is not bundled, so a name of the right form that is not
+  on the list (such as `GPLv3`) is not reported, and deprecated identifiers are not pointed out.
 - Files have size caps (plugin.json 1 MiB, LICENSE 1 MiB, README 4 MiB of which the first
   1,000,000 characters are scanned, requirements.txt 1 MiB).
+
+## Prior art
+
+Author Devkit is a modest, independent helper. It re-checks on your own machine rules that other
+projects define and document, and it would not exist without them. Their tools and documentation
+remain the reference, and many thanks go to their authors for publishing them:
+
+- [Vector35/sample_plugin](https://github.com/Vector35/sample_plugin) by Vector 35 (MIT license)
+  is the official template for Python plugins and the starting point the Binary Ninja
+  documentation recommends. The scaffold here is a separate, optional alternative to it. This
+  repository's own `.github/workflows/release.yml` is the sample plugin's release workflow, copied
+  unmodified as its README invites (see [License](#license)).
+- [Vector35/community-plugins](https://github.com/Vector35/community-plugins) by Vector 35 (MIT
+  license) publishes the community plugin index and `generate_plugininfo.py`, which creates and
+  validates `plugin.json`. The manifest rules and length limits here follow the checks it applies.
+- [Vector35/plugin_actions](https://github.com/Vector35/plugin_actions) by Vector 35 (MIT license)
+  is the official release action. The release readiness checks follow the version handling it
+  documents, and the scaffold's release workflow calls it.
+- [Vector35/release_helper](https://github.com/Vector35/release_helper) by Vector 35 (MIT license)
+  is an earlier script that bumps a plugin's version and creates its tag and GitHub release.
+
+The checks also follow these public specifications, with thanks to their authors: the
+[CommonMark Spec](https://spec.commonmark.org/) by John MacFarlane (CC BY-SA 4.0) for reading
+READMEs; the [Git documentation](https://git-scm.com/docs) of the Git project (GPL-2.0) for refs,
+reftables, objects and pack files; [PEP 508](https://peps.python.org/pep-0508/) and
+[PEP 440](https://peps.python.org/pep-0440/) (public domain) for `requirements.txt`; and the
+[SPDX Specification](https://spdx.org/specifications) of the SPDX project (Community
+Specification License 1.0) for the form of license expressions.
+
+No code from these projects is used; this implementation follows the public `plugin.json`, release
+action, CommonMark, Git, PEP 508, PEP 440 and SPDX documentation. The single exception is the
+release workflow file named above, which is part of this repository's tooling and not of the
+plugin. Author Devkit is not affiliated with or endorsed by Vector 35 or by any of these projects
+or their authors. Where a finding here disagrees with their tools, their tools are right.
 
 ## Development
 
@@ -358,16 +405,30 @@ tests run against the fake modules in `tests/fake_binaryninja/`, so no Binary Ni
 is needed:
 
 ```sh
-python -m pip install pytest coverage
-python -m pytest
-python -m coverage run -m pytest && python -m coverage report
+python -m pip install pytest "coverage[toml]"
+python -m coverage run -m pytest tests/ -v
+python -m coverage report
 ```
 
-The test suite includes seeded fuzz runs of every parser, known-answer tests (CommonMark examples,
-git object ids, ref name rules and pack and reftable formats), cross-checks against the real `git`
-executable when one is installed, and runs of the generated scaffolds' own test suites.
+These are the commands CI runs; `coverage report` fails below 90% line and branch coverage of
+`plugin_devkit/core/`. The test suite includes seeded fuzz runs of every parser, known-answer tests
+written for it (the CommonMark image and block rules, git object ids, ref name rules and pack and
+reftable formats; every fixture is generated by the tests), cross-checks
+against the real `git` executable when `PLUGIN_DEVKIT_REAL_BINARIES=1`, and runs of the generated
+scaffolds' own test suites.
+
+Tests that depend on the machine are skipped unless their variable is set:
+
+| Variable | Effect |
+| --- | --- |
+| `PLUGIN_DEVKIT_REAL_BINARIES=1` | Also run the cross-checks against the system `git` (packs, reftables, shallow clones) |
+| `BN_PYTHON_API=<folder>` | The folder that contains `binaryninja/` of a Binary Ninja installation, for the checks of the fake API against the real one (otherwise the usual install folders are tried; skipped when none is found) |
 
 ## License
 
-MIT, see [LICENSE](https://github.com/y637F9QQ2x/plugin-devkit/blob/main/LICENSE). Copyright (c)
-2026 Kazuma Matsumoto.
+Third-party notice: `.github/workflows/release.yml` is the release workflow of
+[Vector35/sample_plugin](https://github.com/Vector35/sample_plugin) by Vector 35, copied
+unmodified as that repository's README invites; Vector35/sample_plugin is released under the MIT
+license. No other file in this repository comes from another project.
+
+MIT, see [LICENSE](LICENSE).

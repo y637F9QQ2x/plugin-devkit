@@ -56,13 +56,14 @@ MAX_PROBLEMS = 100
 MAX_CONFIG = 1 << 20
 MAX_REFTABLE = 32 << 20
 MAX_REFTABLES = 128
+MAX_REFTABLE_RECORDS = 1_000_000  # ref records of one table, or of a whole stack together
 
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _FORBIDDEN_REF_CHARS = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
 _CONFIG_SECTION = re.compile(r'\[\s*([A-Za-z0-9.\-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]')
 _CONFIG_ENTRY = re.compile(r"([A-Za-z][A-Za-z0-9\-]*)\s*(?:=(.*))?")
 _TABLE_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,200}\.ref")
-_HASH_IDS = {0x73686131: 20, 0x73323536: 32}  # "sha1", "s256"
+_HASH_IDS: Mapping[int, int] = MappingProxyType({0x73686131: 20, 0x73323536: 32})  # "sha1", "s256"
 
 
 @dataclass(frozen=True)
@@ -291,8 +292,15 @@ def parse_reftable(data: bytes) -> dict[str, ReftableRef]:
 
     Reads the file header and footer (checking the footer's CRC-32) and the ref
     blocks with their prefix-compressed records; log, object and index blocks
-    are not needed for reading refs and are skipped.
+    are not needed for reading refs and are skipped. A ref name longer than
+    :data:`MAX_REF_NAME` bytes, or more than :data:`MAX_REFTABLE_RECORDS`
+    records, raise :class:`LimitError`.
     """
+    return _parse_reftable(data, MAX_REFTABLE_RECORDS)[0]
+
+
+def _parse_reftable(data: bytes, max_records: int) -> tuple[dict[str, ReftableRef], int]:
+    """:func:`parse_reftable`, plus the number of ref records read (at most ``max_records``)."""
     if len(data) > MAX_REFTABLE:
         raise LimitError(f"reftable is larger than {MAX_REFTABLE} bytes")
     if len(data) < 24 or data[:4] != b"REFT":
@@ -318,6 +326,7 @@ def parse_reftable(data: bytes) -> dict[str, ReftableRef]:
     block_size = int.from_bytes(data[5:8], "big")
     limit = len(data) - footer_size
     refs: dict[str, ReftableRef] = {}
+    records = 0
     block_start = 0
     first = True
     while block_start < limit:
@@ -340,6 +349,13 @@ def parse_reftable(data: bytes) -> dict[str, ReftableRef]:
             suffix_length, value_type = packed >> 3, packed & 7
             if prefix > len(previous) or position + suffix_length > records_end:
                 raise ParseError(f"reftable: corrupt ref record at offset {position}")
+            # Prefix compression lets each tiny record extend the previous name, so without these caps a
+            # small table could build names (and keep them) of quadratic total size.
+            if prefix + suffix_length > MAX_REF_NAME:
+                raise LimitError(f"reftable: a ref name at offset {position} is longer than {MAX_REF_NAME} bytes")
+            records += 1
+            if records > max_records:
+                raise LimitError(f"reftable: more than {max_records} ref records")
             name_bytes = previous[:prefix] + data[position : position + suffix_length]
             position += suffix_length
             _, position = _varint(data, position, records_end)  # update_index delta
@@ -377,23 +393,27 @@ def parse_reftable(data: bytes) -> dict[str, ReftableRef]:
         block_start = block_end
         if block_size and block_start < limit and data[block_start] == 0:
             block_start = -(-block_start // block_size) * block_size  # skip the padding
-    return refs
+    return refs, records
 
 
 def read_reftable_stack(directory: str) -> dict[str, ReftableRef]:
     """The refs of a reftable stack (``tables.list`` and its tables, newest last).
 
     A ref in a newer table replaces the one in an older table; deletions remove it.
+    All tables together may hold at most :data:`MAX_REFTABLE_RECORDS` ref records.
     """
     listing = read_capped(os.path.join(directory, "tables.list"), 64 << 10).decode("utf-8", "replace")
     names = [line.strip() for line in listing.splitlines() if line.strip()]
     if len(names) > MAX_REFTABLES:
         raise LimitError(f"the reftable stack has more than {MAX_REFTABLES} tables")
     merged: dict[str, ReftableRef] = {}
+    remaining = MAX_REFTABLE_RECORDS
     for name in names:
         if not _TABLE_NAME.fullmatch(name):
             raise ParseError(f"tables.list names an invalid table {name[:80]!r}")
-        for ref, record in parse_reftable(read_capped(os.path.join(directory, name), MAX_REFTABLE)).items():
+        table, count = _parse_reftable(read_capped(os.path.join(directory, name), MAX_REFTABLE), remaining)
+        remaining -= count
+        for ref, record in table.items():
             if record.kind == "deletion":
                 merged.pop(ref, None)
             else:

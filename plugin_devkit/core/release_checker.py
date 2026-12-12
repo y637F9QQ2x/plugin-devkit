@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from typing import Callable
 
 from .errors import ParseError
 from .fsutil import find_entry, read_capped
@@ -49,7 +50,9 @@ MAX_WORKFLOWS = 100
 MAX_LISTED_TAGS = 3
 MAX_SCANNED_TAGS = 500
 
-_OFFICIAL = re.compile(r"""^\s*-?\s*uses:\s*["']?vector35/plugin_actions@""", re.IGNORECASE)
+# No two blank runs touch (the optional "-" carries the blanks that follow it), so a long blank line
+# followed by another character is rejected in linear time.
+_OFFICIAL = re.compile(r"""^\s*(?:-\s*)?uses:\s*["']?vector35/plugin_actions@""", re.IGNORECASE)
 _PLUGIN_JSON_INPUT = re.compile(r"""^\s*plugin-json:\s*["']?([^"'#\s]+)""")
 _CUSTOM = re.compile(
     r"""gh\s+release\s+create|uses:\s*["']?(?:softprops/action-gh-release|ncipollo/release-action|"""
@@ -199,9 +202,40 @@ def _hash_length(refs: GitRefs) -> int:
     return 20
 
 
-def _releases(refs: GitRefs, store: ObjectStore, issues: list[Issue]) -> list[_Release]:
+def _scanned_tags(refs: GitRefs, issues: list[Issue]) -> list[tuple[str, str]]:
+    """The tags to read: all of them, or when there are more than :data:`MAX_SCANNED_TAGS`, the
+    newest version tags first (then the other tags by name), so the cap never hides the latest release."""
+    tags = list(refs.tags.items())
+    if len(tags) <= MAX_SCANNED_TAGS:
+        return tags
+    versioned: list[tuple[tuple[int, int, int], str, str]] = []
+    others: list[tuple[str, str]] = []
+    for name, target in tags:
+        named = tag_version(name)
+        if named is not None:
+            versioned.append((named, name, target))
+        else:
+            others.append((name, target))
+    versioned.sort(reverse=True)
+    others.sort()
+    issues.append(
+        Issue(
+            "git",
+            f"only the {MAX_SCANNED_TAGS} newest version tags of {len(tags)} were checked",
+            INFO,
+            "release-tags-truncated",
+        )
+    )
+    return ([(name, target) for _, name, target in versioned] + others)[:MAX_SCANNED_TAGS]
+
+
+def _releases(
+    refs: GitRefs, store: ObjectStore, issues: list[Issue], progress: Callable[[str], None] | None = None
+) -> list[_Release]:
     releases = []
-    for name, target in list(refs.tags.items())[:MAX_SCANNED_TAGS]:
+    for name, target in _scanned_tags(refs, issues):
+        if progress is not None:
+            progress(f"tag {name}")  # outside the try blocks: the callback may stop the check by raising
         commit = refs.peeled.get(name)
         unresolved = False
         if commit is None:
@@ -213,6 +247,17 @@ def _releases(refs: GitRefs, store: ObjectStore, issues: list[Issue]) -> list[_R
         raw = _manifest_version(store, commit) if commit is not None else None
         version = server_version(raw) if raw is not None else None
         if version is not None:
+            named = tag_version(name)
+            if named is not None and named != version:
+                issues.append(
+                    Issue(
+                        "git",
+                        f"tag {quote(name)} names version {name}, but its plugin.json says {quote(raw)}; the "
+                        "GitHub release and the Extension Manager show different versions",
+                        WARNING,
+                        "release-tag-misnamed",
+                    )
+                )
             releases.append(_Release(name, commit, version, raw or "", True))
             continue
         named = tag_version(name)
@@ -328,7 +373,13 @@ def _compare(refs: GitRefs, release: _Release, version: str, workflow: Workflow)
     ]
 
 
-def _check_tag(root: str, manifest: object, workflow: Workflow, readme: str | None) -> list[Issue]:
+def _check_tag(
+    root: str,
+    manifest: object,
+    workflow: Workflow,
+    readme: str | None,
+    progress: Callable[[str], None] | None = None,
+) -> list[Issue]:
     try:
         refs = read_refs(root)
     except (ParseError, OSError) as exc:
@@ -364,7 +415,7 @@ def _check_tag(root: str, manifest: object, workflow: Workflow, readme: str | No
         )
         return issues
     store = ObjectStore(refs.common_dir, _hash_length(refs))
-    releases = _releases(refs, store, issues)
+    releases = _releases(refs, store, issues, progress)
     newer = [release for release in releases if release.version is not None and release.version > current]
     if newer:
         top = max(newer, key=lambda release: (release.version or (0, 0, 0), release.tag))
@@ -444,11 +495,15 @@ def _check_tag(root: str, manifest: object, workflow: Workflow, readme: str | No
     return issues
 
 
-def check_release_ready(repo_path: str, *, running_build: int | None = None) -> list[Issue]:
+def check_release_ready(
+    repo_path: str, *, running_build: int | None = None, progress: Callable[[str], None] | None = None
+) -> list[Issue]:
     """Everything that would block or spoil a release of the plugin in ``repo_path``.
 
     README.md is checked as the Extension Manager uses it: when longdescription
-    is displayed instead, its images and links are not checked.
+    is displayed instead, its images and links are not checked. ``progress``, when
+    given, is called once per git tag read (``"tag <name>"``); an exception it
+    raises stops the check and propagates.
     """
     try:
         root = os.fspath(repo_path)
@@ -473,5 +528,5 @@ def check_release_ready(repo_path: str, *, running_build: int | None = None) -> 
     workflow, workflow_issues = scan_workflows(root)
     issues.extend(workflow_issues)
     # The README of the latest release matters only while the Extension Manager shows README.md.
-    issues.extend(_check_tag(root, files.manifest, workflow, files.readme_text if shown else None))
+    issues.extend(_check_tag(root, files.manifest, workflow, files.readme_text if shown else None, progress))
     return cap(dedupe(issues))

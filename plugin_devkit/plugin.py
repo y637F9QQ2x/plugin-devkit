@@ -253,7 +253,7 @@ def _run_release(path: str) -> None:
 
     def job(progress: Callable[[str], None]) -> tuple[str, str]:
         progress("checking files, workflows and git tags")
-        issues = check_release_ready(path, running_build=options.lint_build)
+        issues = check_release_ready(path, running_build=options.lint_build, progress=progress)
         return _rendered(CHECK_RELEASE, path, issues, options)
 
     adapter.run_in_background("Checking release readiness", job, _show(CHECK_RELEASE))

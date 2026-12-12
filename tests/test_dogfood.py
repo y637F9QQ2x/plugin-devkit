@@ -19,6 +19,8 @@ GIT_STATE_CODES = {
     "release-git-error",
     "release-git-ref-ignored",
     "release-tag-missing",
+    "release-tag-misnamed",
+    "release-tags-truncated",
     "release-tag-unverified",
     "release-tag-unresolved",
     "release-tag-not-head",
@@ -37,14 +39,61 @@ def _readme() -> str:
 
 
 def test_this_repository_lints_clean():
-    assert lint_folder(ROOT) == []
-    assert check_readme(_readme()) == []
+    # plugin.json has a longdescription of 100 or more characters, which the Extension Manager
+    # shows instead of README.md: the one (info) finding says so, and its links are checked too.
+    assert [(issue.code, issue.severity) for issue in lint_folder(ROOT)] == [("longdescription-displayed", "info")]
+    # The README is shown on GitHub, not in the Extension Manager, so its relative LICENSE link is fine.
+    assert check_readme(_readme(), displayed=False) == []
+    assert [issue.code for issue in check_readme(_readme())] == ["link-relative"]
+
+
+def test_readme_ends_with_the_license_line_and_has_no_byline():
+    readme = _readme()
+    assert readme.endswith("\nMIT, see [LICENSE](LICENSE).\n")
+    assert "Kazuma Matsumoto" not in readme
+
+
+def _section(readme: str, title: str) -> str:
+    """The text of one ``##`` section, with line breaks folded into spaces."""
+    start = readme.index(f"\n## {title}\n")
+    end = readme.find("\n## ", start + 1)
+    return " ".join(readme[start : end if end >= 0 else len(readme)].split())
+
+
+def test_prior_art_credits_the_projects_it_follows():
+    prior_art = _section(_readme(), "Prior art")
+    for name in (
+        "Vector35/sample_plugin",
+        "Vector35/community-plugins",
+        "generate_plugininfo.py",
+        "Vector35/plugin_actions",
+        "Vector35/release_helper",
+        "CommonMark Spec",
+        "John MacFarlane",
+        "Git documentation",
+        "PEP 508",
+        "PEP 440",
+        "SPDX Specification",
+    ):
+        assert name in prior_art, name
+    for license_name in ("MIT license", "CC BY-SA 4.0", "GPL-2.0", "public domain", "Community Specification License 1.0"):
+        assert license_name in prior_art, license_name
+    assert "No code from these projects is used; this implementation follows the public" in prior_art
+    assert "not affiliated with or endorsed by Vector 35" in prior_art
+    words = set(re.findall(r"[a-z]+", prior_art.casefold()))
+    assert not words & {"first", "only", "best", "better", "faster", "superior"}
+    # The one copied file is named, with its origin and license, in the License section.
+    license_section = _section(_readme(), "License")
+    assert ".github/workflows/release.yml" in license_section and "Vector35/sample_plugin" in license_section
+    assert "MIT" in license_section
 
 
 def test_this_repository_is_release_ready_apart_from_git_state():
     # Whether the checkout is a git repository with a v1.0.0 tag depends on where it lives.
     issues = check_release_ready(ROOT)
-    assert {issue.code for issue in issues} <= GIT_STATE_CODES, issues
+    # Apart from git state, the one finding is the note that longdescription is shown instead of README.md.
+    assert {issue.code for issue in issues} - GIT_STATE_CODES == {"longdescription-displayed"}, issues
+    assert all(issue.severity == "info" for issue in issues if issue.code == "longdescription-displayed")
 
 
 def test_readme_rule_tables_match_the_catalogue():
@@ -57,8 +106,10 @@ def test_readme_documents_every_command_setting_and_feature():
     readme = _readme()
     for label, _, _ in COMMANDS:
         assert f"**{label}**" in readme, label
-    for _, properties in SETTINGS:
-        assert f"| {properties['title']} |" in readme, properties["title"]
+    for key, properties in SETTINGS:
+        assert f"| {properties['title']} | `{key}` |" in readme, properties["title"]
+    assert "\n## Installation\n" in readme and "Plugins > Manage Extensions" in readme
+    assert "PLUGIN_DEVKIT_REAL_BINARIES" in readme  # the opt-in variable of the real-git tests
     for feature in FEATURES:
         assert f"| `{feature}` |" in readme, feature
     for command in ("lint", "readme", "release", "scaffold", "rules"):

@@ -193,6 +193,56 @@ def test_lint_installed_plugins_cap_and_empty(tmp_path, registered, monkeypatch)
     assert scan.names == ("a", "b") and scan.truncated and scan.skipped_folders == 0
 
 
+def test_lint_installed_plugins_can_be_cancelled(tmp_path, registered, monkeypatch):
+    plugins = tmp_path / "plugins"
+    write_plugin(str(plugins / "alpha"))
+    write_plugin(str(plugins / "beta"))
+    bn.set_user_plugin_path(str(plugins))
+    linted = []
+    real_lint = plugin.lint_folder
+
+    def counting_lint(path, **kwargs):
+        linted.append(path)
+        return real_lint(path, **kwargs)
+
+    real_progress = plugin.adapter._Task.devkit_progress
+
+    def cancel_on_progress(self, text):
+        self.cancel()  # the user presses Cancel while the first folder is being announced
+        real_progress(self, text)
+
+    monkeypatch.setattr(plugin, "lint_folder", counting_lint)
+    monkeypatch.setattr(plugin.adapter._Task, "devkit_progress", cancel_on_progress)
+    run("Lint Installed Plugins")
+    (task,) = bn.BackgroundTaskThread.started
+    assert task.can_cancel is True and task.cancelled and task.finished
+    assert len(linted) <= 1 and bn.reports == [] and bn.message_boxes == []
+    assert bn.logged("info", "Linting installed plugins was cancelled") and not bn.logged("error")
+
+
+def test_release_check_reports_progress_per_tag_and_can_be_cancelled(tmp_path, registered, monkeypatch):
+    root = write_plugin(str(tmp_path / "repo"))
+    repo = MockRepo(root)
+    repo.lightweight_tag("v0.9.0", repo.first)
+    repo.annotated_tag("1.0.0", repo.second)
+    bn.queue_answers("get_directory_name_input", root, root)
+    run("Check Release Readiness...")
+    (task,) = bn.BackgroundTaskThread.started
+    assert task.can_cancel is True
+    assert task.progress_history[-2:] == ["Checking release readiness: tag 1.0.0", "Checking release readiness: tag v0.9.0"]
+    real_progress = plugin.adapter._Task.devkit_progress
+
+    def cancel_at_the_first_tag(self, text):
+        if text.startswith("tag "):
+            self.cancel()
+        real_progress(self, text)
+
+    monkeypatch.setattr(plugin.adapter._Task, "devkit_progress", cancel_at_the_first_tag)
+    reports = len(bn.reports)
+    run("Check Release Readiness...")
+    assert len(bn.reports) == reports and bn.logged("info", "Checking release readiness was cancelled")
+
+
 def test_new_plugin_scaffold(tmp_path, registered):
     parent = tmp_path / "plugins"
     parent.mkdir()

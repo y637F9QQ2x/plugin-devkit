@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import os
+import random
+import re
+import time
 
 import pytest
-from devkit_helpers import MockRepo, valid_manifest, write_file, write_plugin
+from devkit_helpers import FUZZ_ITERATIONS, OFFICIAL_WORKFLOW, MockRepo, valid_manifest, write_file, write_plugin
 
+from plugin_devkit.core import release_checker
 from plugin_devkit.core.gitrefs import find_git_dir
-from plugin_devkit.core.release_checker import check_release_ready
+from plugin_devkit.core.release_checker import check_release_ready, scan_workflows
 from plugin_devkit.core.rules import RULES_BY_CODE
+
+# The pattern before it was made linear, to prove the replacement matches exactly the same lines.
+_OLD_OFFICIAL = re.compile(r"""^\s*-?\s*uses:\s*["']?vector35/plugin_actions@""", re.IGNORECASE)
 
 
 def codes(root: str, **kwargs) -> list[str]:
@@ -98,6 +105,45 @@ def test_workflow_variants(tmp_path):
     os.rmdir(os.path.join(root, ".github", "workflows", "release.yml"))
     write_file(workflow, b"#" * ((1 << 20) + 1))
     assert codes(root) == ["file-too-large"]
+
+
+def test_long_blank_workflow_line_is_scanned_quickly(tmp_path):
+    root = str(tmp_path / "r")
+    write_plugin(root, workflow="\t" * 1_000_000 + "x\n" + OFFICIAL_WORKFLOW)
+    started = time.perf_counter()
+    workflow, issues = scan_workflows(root)
+    # A generous bound: only a quadratic (or worse) regression takes this long, even on a busy shared CI runner.
+    assert time.perf_counter() - started < 30
+    assert (workflow.kind, workflow.file, issues) == ("official", ".github/workflows/release.yml", [])
+
+
+def test_official_pattern_matches_the_previous_pattern():
+    rng = random.Random(5201)
+    pieces = (" ", "\t", "\u00a0", "\u3000", "-", "- ", "uses:", "USES:", "uses", '"', "'", "x",
+              "vector35/plugin_actions@", "Vector35/plugin_actions@v1", "#")
+    for _ in range(FUZZ_ITERATIONS):
+        line = "".join(rng.choice(pieces) for _ in range(rng.randrange(0, 8)))
+        old = _OLD_OFFICIAL.match(line)
+        new = release_checker._OFFICIAL.match(line)
+        assert (old is None) == (new is None) and (old is None or old.group() == new.group()), repr(line)
+
+
+def test_fuzz_scan_workflows_never_raises(tmp_path, monkeypatch):
+    rng = random.Random(5150)
+    root = str(tmp_path / "r")
+    write_file(os.path.join(root, ".github", "workflows", "release.yml"), "")
+    current = [b""]
+    # The workflow is served from memory: writing 2000 files would make the run slow, not stronger.
+    monkeypatch.setattr(release_checker, "read_capped", lambda path, limit: current[0])
+    pieces = ["uses: Vector35/plugin_actions@v1", "- uses: ", "plugin-json: ", "gh release create", "#", "  ", "\t",
+              "\n", "\r\n", "'", '"', "src/plugin.json", "softprops/action-gh-release@v2", "\x00", "\ufeff", "\u3000"]
+    for _ in range(FUZZ_ITERATIONS):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randrange(0, 16)))
+        data = text.encode("utf-8") if rng.random() < 0.8 else bytes(rng.getrandbits(8) for _ in range(rng.randrange(0, 64)))
+        current[0] = data
+        workflow, issues = scan_workflows(root)
+        assert workflow.kind in ("official", "custom", "none")
+        assert all(issue.code in RULES_BY_CODE for issue in issues)
 
 
 def test_entry_point_name_case(tmp_path):

@@ -34,6 +34,7 @@ __all__ = [
     "API_VALUES",
     "DEPENDENCY_KEYS",
     "DEPRECATED_SPELLINGS",
+    "EXTENSION_MANAGER_INSTRUCTION",
     "FORBIDDEN_NAME_WORDS",
     "KNOWN_KEYS",
     "LICENSE",
@@ -102,6 +103,8 @@ PLATFORMS: tuple[str, ...] = ("Darwin", "Linux", "Windows")
 DEPENDENCY_KEYS: tuple[str, ...] = ("pip", "apt", "installers", "other")
 LICENSE_KEYS: tuple[str, ...] = ("name", "text")
 FORBIDDEN_NAME_WORDS: tuple[str, ...] = ("Binary Ninja", "Binja", "plugin", "extension")
+EXTENSION_MANAGER_INSTRUCTION = "Install via the Extension Manager (Plugins > Manage Extensions)."
+"""An ``installinstructions`` text that only points to the Extension Manager (not reported as obsolete)."""
 MAX_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 256
 MAX_AUTHOR_LENGTH = 128
@@ -123,7 +126,8 @@ _CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
 _FORBIDDEN = (
     ("Binary Ninja", re.compile(r"binary[\s_.\-]*ninja", re.IGNORECASE)),
     ("Binja", re.compile(r"binja", re.IGNORECASE)),
-    ("plugin", re.compile(r"(?<![a-z0-9])plug[\-_.]?ins?(?![a-z0-9])", re.IGNORECASE)),
+    # \s as well: the camel-case split turns "PlugIn" into "Plug In" before matching.
+    ("plugin", re.compile(r"(?<![a-z0-9])plug[\s\-_.]?ins?(?![a-z0-9])", re.IGNORECASE)),
     ("extension", re.compile(r"(?<![a-z0-9])extensions?(?![a-z0-9])", re.IGNORECASE)),
 )
 _PLATFORM_ALIASES = MappingProxyType(
@@ -583,8 +587,8 @@ def _check_install_instructions(data: dict[Any, Any], platforms: list[str], issu
             )
         if type(text) is not str:
             issues.append(_wrong_type(field, "a string", text, code="wrong-type-ignored"))
-        elif text.strip():
-            written = True
+        elif text.strip() and text.strip() != EXTENSION_MANAGER_INSTRUCTION:
+            written = True  # the sentence that points to the Extension Manager is no install note to move
     if written:
         issues.append(
             Issue(

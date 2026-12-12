@@ -111,8 +111,7 @@ def _manifest_scenarios() -> list[list[Issue]]:
         _changed(longdescription="Too short."),
         _changed(version="12345678901234.0.0", author="A" * 200),
         _changed(license={"name": "N" * 129, "text": LICENSE_TEXT}),
-        _changed(license={"name": "Proprietary", "text": LICENSE_TEXT}),
-        _changed(license={"name": "GPL-3.0", "text": LICENSE_TEXT}),
+        _changed(license={"name": "Proprietary License", "text": LICENSE_TEXT}),
         _changed(platforms=["Windows"], installinstructions={"Linux": "copy it"}),
     ]
     lints += [lint_manifest(variant, LICENSE_TEXT, readme) for variant in more]
@@ -199,6 +198,14 @@ def _release_scenarios(root: str, monkeypatch: Any) -> list[list[Issue]]:
     write_file(os.path.join(path, "README.md"), VALID_README + "\nMore.\n")
     mock.commit_files(plugin_files(path), "later", released)
     results.append(check_release_ready(path))  # same version, newer commits; README changed
+    path, mock = repo("misnamed", manifest=_changed(version="1.1.0"))
+    mock.lightweight_tag("1.0.0", mock.commit_files(plugin_files(path), "release", mock.second))
+    results.append(check_release_ready(path))  # tag 1.0.0 carries plugin.json 1.1.0
+    monkeypatch.setattr(release_checker, "MAX_SCANNED_TAGS", 1)
+    path, mock = repo("manytags")
+    mock.lightweight_tag("v0.9.0", mock.first)
+    mock.lightweight_tag("v1.0.0", mock.second)
+    results.append(check_release_ready(path))  # more tags than the cap: only the newest is read
     plain = write_plugin(os.path.join(root, "notgit"))
     monkeypatch.setattr(release_checker, "read_refs", lambda _path: None)
     results.append(check_release_ready(plain))

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import random
+import re
+import time
 
 import pytest
 from devkit_helpers import FUZZ_ITERATIONS
 
+from plugin_devkit.core import requirements as requirements_module
 from plugin_devkit.core.errors import LimitError, ParseError
 from plugin_devkit.core.issues import ERROR, INFO, WARNING
 from plugin_devkit.core.requirements import (
@@ -16,6 +19,14 @@ from plugin_devkit.core.requirements import (
     parse_requirements,
     requirements_issues,
 )
+
+# The patterns before they were made linear, to prove the replacements behave exactly the same.
+_OLD_COMMENT = re.compile(r"(^|\s+)#.*$")
+_OLD_DIRECT_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]*\s*(?:\[[^\]]*\])?\s*@")
+_OLD_SPEC = re.compile(r"\s*(~=|===|==|!=|<=|>=|<|>)\s*([^\s,;()]*)\s*")
+_EQUIVALENCE_ALPHABET = "a1 \t#@[]>=<~!,;().x\u00a0\u3000\f-_"
+_EQUIVALENCE_PIECES = (" ", "  ", "\t", "\u00a0", "\u3000", ">=", "==", "~=", "<", "===", "!=", "1.0", "x", "pkg",
+                       "#", "# c", "@", "[a]", "[", "]", ",", ";", "(", ")")
 
 
 @pytest.mark.parametrize(
@@ -30,20 +41,20 @@ def test_normalize_name(name, key):
 @pytest.mark.parametrize(
     ("text", "name", "extras", "specifiers", "url", "marker"),
     [
-        # Examples from PEP 508.
-        ("A", "A", (), (), "", ""),
-        ("A.B-C_D", "A.B-C_D", (), (), "", ""),
-        ("aa", "aa", (), (), "", ""),
-        ("name", "name", (), (), "", ""),
-        ("name<=1", "name", (), (("<=", "1"),), "", ""),
-        ("name>=3", "name", (), ((">=", "3"),), "", ""),
-        ("name>=3,", None, None, None, None, None),
-        ("name@http://foo.com", "name", (), (), "http://foo.com", ""),
-        ("name [fred,bar] @ http://foo.com ; python_version=='2.7'", "name", ("fred", "bar"), (), "http://foo.com", "python_version=='2.7'"),
-        ("name[quux, strange];python_version<'2.7' and platform_version=='2'", "name", ("quux", "strange"), (), "", "python_version<'2.7' and platform_version=='2'"),
-        ("name; os_name=='a' or os_name=='b'", "name", (), (), "", "os_name=='a' or os_name=='b'"),
-        ("name; os_name=='a' and os_name=='b' or os_name=='c'", "name", (), (), "", "os_name=='a' and os_name=='b' or os_name=='c'"),
-        ("name; os_name=='a' and (os_name=='b' or os_name=='c')", "name", (), (), "", "os_name=='a' and (os_name=='b' or os_name=='c')"),
+        # The forms of the PEP 508 grammar (inputs written for this test suite).
+        ("Q", "Q", (), (), "", ""),
+        ("Pkg.Two-Three_Four", "Pkg.Two-Three_Four", (), (), "", ""),
+        ("zz", "zz", (), (), "", ""),
+        ("tool", "tool", (), (), "", ""),
+        ("tool<=4", "tool", (), (("<=", "4"),), "", ""),
+        ("tool>=7", "tool", (), ((">=", "7"),), "", ""),
+        ("tool>=7,", None, None, None, None, None),
+        ("tool@https://downloads.example/tool.whl", "tool", (), (), "https://downloads.example/tool.whl", ""),
+        ("tool [cli,gui] @ https://downloads.example/t.zip ; python_version=='3.11'", "tool", ("cli", "gui"), (), "https://downloads.example/t.zip", "python_version=='3.11'"),
+        ("tool[one, two];python_version<'3.12' and platform_system=='Linux'", "tool", ("one", "two"), (), "", "python_version<'3.12' and platform_system=='Linux'"),
+        ("tool; sys_platform=='x' or sys_platform=='y'", "tool", (), (), "", "sys_platform=='x' or sys_platform=='y'"),
+        ("tool; sys_platform=='x' and os_name=='y' or os_name=='z'", "tool", (), (), "", "sys_platform=='x' and os_name=='y' or os_name=='z'"),
+        ("tool; os_name=='x' and (sys_platform=='y' or sys_platform=='z')", "tool", (), (), "", "os_name=='x' and (sys_platform=='y' or sys_platform=='z')"),
         ("name (>=1.0, <2)", "name", (), ((">=", "1.0"), ("<", "2")), "", ""),
         ("requests[security] ~= 2.31", "requests", ("security",), (("~=", "2.31"),), "", ""),
         ("x == 1.*", "x", (), (("==", "1.*"),), "", ""),
@@ -211,6 +222,34 @@ def test_dependencies_pip_must_match_requirements():
     assert requirements_issues({"dependencies": {"pip": "requests"}}, None) == []
     assert requirements_issues({"dependencies": []}, None) == []
     assert all(issue.severity != INFO for issue in requirements_issues(manifest, "x\n"))
+
+
+def test_long_blank_runs_are_parsed_quickly():
+    started = time.perf_counter()
+    blank_line = parse_requirements(" " * 1_000_000 + "x")
+    no_operator = parse_requirements(("a" + " " * 8150 + "x\n") * 128)
+    open_paren = parse_requirements(("a >=" + " " * 8000 + ")\n") * 128)
+    # A generous bound: only a quadratic (or worse) regression takes this long, even on a busy shared CI runner.
+    assert time.perf_counter() - started < 30
+    assert [requirement.name for requirement in blank_line.requirements] == ["x"] and blank_line.problems == ()
+    assert no_operator.requirements == () and [problem.kind for problem in no_operator.problems] == ["invalid"] * 128
+    assert open_paren.requirements == () and [problem.kind for problem in open_paren.problems] == ["invalid"] * 128
+
+
+def test_patterns_match_the_previous_patterns():
+    rng = random.Random(3053)
+    for _ in range(FUZZ_ITERATIONS):
+        if rng.random() < 0.5:
+            text = "".join(rng.choice(_EQUIVALENCE_ALPHABET) for _ in range(rng.randrange(0, 24)))
+        else:
+            text = "".join(rng.choice(_EQUIVALENCE_PIECES) for _ in range(rng.randrange(0, 8)))
+        assert requirements_module._COMMENT.sub("", text) == _OLD_COMMENT.sub("", text), repr(text)
+        old, new = _OLD_COMMENT.match(text), requirements_module._COMMENT.match(text)
+        assert (old is None) == (new is None) and (old is None or old.group() == new.group()), repr(text)
+        old, new = _OLD_DIRECT_REFERENCE.match(text), requirements_module._DIRECT_REFERENCE.match(text)
+        assert (old is None) == (new is None) and (old is None or old.group() == new.group()), repr(text)
+        old, new = _OLD_SPEC.fullmatch(text), requirements_module._SPEC.fullmatch(text.strip())
+        assert (old is None) == (new is None) and (old is None or old.groups() == new.groups()), repr(text)
 
 
 def test_fuzz_requirements_never_raise():

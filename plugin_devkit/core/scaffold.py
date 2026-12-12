@@ -12,8 +12,10 @@ nothing. The generated repository contains:
   manifest, registration under a random package name, the adapter and the core
   (with seeded 2000-iteration fuzz runs);
 * ``plugin.json``, ``LICENSE`` (MIT), ``README.md``, ``pyproject.toml``,
-  ``.gitignore`` and, by feature, GitHub workflows (the release workflow is the
-  official ``Vector35/plugin_actions`` wrapper) and ``requirements.txt``.
+  ``.gitignore``, ``.gitattributes`` (LF line endings on every platform) and, by
+  feature, GitHub workflows (the release workflow calls the official
+  ``Vector35/plugin_actions`` action; the CI workflow checks out the Author Devkit
+  release :data:`DEVKIT_REF`) and ``requirements.txt``.
 
 Plugin types select type-specific code: a ``ui`` plugin also gets a UI action
 that imports ``binaryninjaui`` before ``PySide6``, and a fake ``binaryninjaui``
@@ -36,7 +38,7 @@ from .errors import ParseError, ScaffoldError
 from .fsutil import read_capped
 from .issues import ERROR, WARNING
 from .jsonsafe import dumps
-from .linter import PLUGIN_TYPES, name_problems
+from .linter import EXTENSION_MANAGER_INSTRUCTION, PLUGIN_TYPES, name_problems
 from .requirements import BINARY_NINJA_PACKAGES, parse_requirements
 from .textutil import BIDI_RE, CONTROL_RE, has_surrogates, normalize_newlines
 from .versions import MAX_MANIFEST_VERSION_LENGTH, STRICT_VERSION_RE
@@ -45,6 +47,7 @@ __all__ = [
     "ALL_FEATURES",
     "DEFAULT_DESCRIPTION",
     "DEFAULT_MINIMUM_BUILD",
+    "DEVKIT_REF",
     "FEATURES",
     "MIT_LICENSE",
     "author_problems",
@@ -67,8 +70,8 @@ FEATURES: Mapping[str, str] = MappingProxyType(
         "settings": "a settings group with one boolean setting that the summary command reads",
         "background": "the summary command runs in a BackgroundTaskThread",
         "address": "an address command that shows a hex dump, with a round-trip hex dump parser",
-        "release": ".github/workflows/release.yml: the official Vector35/plugin_actions release workflow, "
-        "run by hand from the Actions tab after the tests pass",
+        "release": ".github/workflows/release.yml: a release workflow that runs the official "
+        "Vector35/plugin_actions action, started by hand from the Actions tab, after the tests pass",
         "ci": ".github/workflows/ci.yml, running the tests on Python 3.10 to 3.13 and linting the plugin "
         "with Author Devkit",
         "requirements": "requirements.txt, from which the Extension Manager installs Python dependencies",
@@ -78,6 +81,10 @@ ALL_FEATURES: tuple[str, ...] = tuple(FEATURES)
 
 DEFAULT_DESCRIPTION = "Summarize the functions of a binary view"
 DEFAULT_VERSION = "1.0.0"
+DEVKIT_REF = "1.1.0"
+"""The Author Devkit release tag the generated CI checks out, so a generated plugin's CI does not run
+whatever is on the devkit's main branch. It is a version spot: bump it with plugin.json and
+``plugin_devkit.__version__``."""
 DEFAULT_MINIMUM_BUILD = 10601
 DEFAULT_TYPES: tuple[str, ...] = ("helper",)
 MAX_AUTHOR_LENGTH = 128
@@ -143,6 +150,7 @@ _FILES: tuple[tuple[str, str, str | None], ...] = (
     ("README.md", "README.md.tmpl", None),
     ("pyproject.toml", "pyproject.toml.tmpl", None),
     (".gitignore", "gitignore.tmpl", None),
+    (".gitattributes", "gitattributes.tmpl", None),
     (".github/workflows/ci.yml", "ci.yml.tmpl", "ci"),
     (".github/workflows/release.yml", "release.yml.tmpl", "release"),
 )
@@ -425,9 +433,12 @@ def build_manifest(
 ) -> dict[str, Any]:
     """The plugin.json content, keys in the order of the official template.
 
-    ``installinstructions`` (not shown since Binary Ninja 4.1) and
-    ``dependencies`` (Python dependencies come from requirements.txt) are left out.
+    ``installinstructions`` holds, for every platform, only the sentence that
+    points to the Extension Manager (the field is not shown since Binary Ninja
+    4.1, so it carries no install notes), and ``dependencies`` is empty: the
+    Extension Manager installs Python dependencies from requirements.txt.
     """
+    platforms = ["Darwin", "Linux", "Windows"]
     return {
         "pluginmetadataversion": 2,
         "name": plugin_name,
@@ -436,7 +447,9 @@ def build_manifest(
         "description": description,
         "longdescription": "",
         "license": {"name": "MIT", "text": license_body},
-        "platforms": ["Darwin", "Linux", "Windows"],
+        "platforms": platforms,
+        "installinstructions": {platform: EXTENSION_MANAGER_INSTRUCTION for platform in platforms},
+        "dependencies": {},
         "version": version,
         "author": author,
         "minimumbinaryninjaversion": minimum_build,
@@ -499,6 +512,7 @@ def generate_scaffold(
         "PKG": pkg_name,
         "DESCRIPTION": description,
         "VERSION_PY": _python_literal(version),
+        "DEVKIT_REF": DEVKIT_REF,
     }
     files: dict[str, str] = {}
     for pattern, template, feature in _FILES:

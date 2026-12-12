@@ -16,10 +16,11 @@ import hashlib
 import os
 import re
 import zlib
-from typing import BinaryIO
+from types import MappingProxyType
+from typing import BinaryIO, Mapping
 
 from .errors import LimitError, ParseError
-from .fsutil import read_capped, read_prefix
+from .fsutil import open_regular, read_capped, read_prefix
 
 __all__ = [
     "MAX_OBJECT_SIZE",
@@ -35,7 +36,9 @@ __all__ = [
 
 MAX_OBJECT_SIZE = 8 << 20
 MAX_OBJECT_FILE = 8 << 20
-MAX_DELTA_DEPTH = 64
+MAX_DELTA_DEPTH = 64  # OFS_DELTA and REF_DELTA links of one read together
+MAX_INFLATED_PER_READ = 256 << 20  # inflated pack data (bases and deltas) held by one read
+MAX_INFLATED_PER_STORE = 1 << 30  # inflated pack data over the lifetime of one ObjectStore
 MAX_PACKS = 256
 MAX_ALTERNATES = 16
 MAX_ALTERNATE_DEPTH = 5
@@ -48,7 +51,7 @@ _HEADER_PREFIX = 4096
 _HEADER_BYTES = 64
 
 OBJECT_TYPES: tuple[str, ...] = ("commit", "tree", "blob", "tag")
-_PACK_TYPES = {1: "commit", 2: "tree", 3: "blob", 4: "tag"}
+_PACK_TYPES: Mapping[int, str] = MappingProxyType({1: "commit", 2: "tree", 3: "blob", 4: "tag"})
 _OFS_DELTA = 6
 _REF_DELTA = 7
 _IDX_MAGIC = b"\xfftOc"
@@ -282,7 +285,7 @@ class _Pack:
 
     def find(self, raw_id: bytes) -> int | None:
         """The pack offset of an object, or ``None`` when this pack lacks it."""
-        with open(self.index_path, "rb") as handle:
+        with open_regular(self.index_path) as handle:
             fanout = self._load_fanout(handle)
             first = raw_id[0]
             low = fanout[first - 1] if first else 0
@@ -345,6 +348,9 @@ class _Pack:
         """``(type, data offset, inflated data, delta base)`` of the entry at ``offset``."""
         if offset < 12:
             raise ParseError(f"invalid pack offset {offset}")
+        if offset >= os.fstat(handle.fileno()).st_size:
+            # A 64-bit offset of 2**63 or more would make seek() raise ValueError.
+            raise ParseError(f"pack offset {offset} is beyond the end of the pack")
         handle.seek(offset)
         header = handle.read(64)
         if not header:
@@ -397,6 +403,7 @@ class ObjectStore:
         self.hash_length = hash_length
         self.directories = self._directories(os.path.join(common_dir, "objects"))
         self._packs: list[_Pack] | None = None
+        self._inflated = 0  # pack data inflated by every read of this store (MAX_INFLATED_PER_STORE)
 
     # -- discovery ---------------------------------------------------------------
 
@@ -470,14 +477,28 @@ class ObjectStore:
         self._verify(oid, kind, body)
         return kind, body
 
-    def _read_packed(self, pack: _Pack, offset: int, limit: int, depth: int = 0) -> tuple[str, bytes]:
+    def _charge(self, budget: list[int], size: int) -> None:
+        """Count ``size`` inflated bytes against the read's budget and the store's total."""
+        budget[0] -= size
+        self._inflated += size
+        if budget[0] < 0:
+            raise LimitError(f"reading one object inflates more than {MAX_INFLATED_PER_READ} bytes of pack data")
+        if self._inflated > MAX_INFLATED_PER_STORE:
+            raise LimitError(f"the repository's objects inflate to more than {MAX_INFLATED_PER_STORE} bytes")
+
+    def _read_packed(
+        self, pack: _Pack, offset: int, limit: int, depth: int, budget: list[int], visiting: set[str]
+    ) -> tuple[str, bytes]:
         chain: list[bytes] = []
-        with open(pack.pack_path, "rb") as handle:
+        with open_regular(pack.pack_path) as handle:
             current = offset
             while True:
-                if len(chain) > MAX_DELTA_DEPTH:
+                # ``depth`` counts the delta links of the reads this one is nested in (REF_DELTA bases),
+                # so OFS_DELTA and REF_DELTA links share one cap.
+                if depth + len(chain) > MAX_DELTA_DEPTH:
                     raise LimitError(f"delta chain longer than {MAX_DELTA_DEPTH}")
                 kind, _, data, base = pack.read_entry(handle, current, limit)
+                self._charge(budget, len(data))
                 if kind in _PACK_TYPES:
                     result_kind, result = _PACK_TYPES[kind], data
                     break
@@ -485,10 +506,8 @@ class ObjectStore:
                 if isinstance(base, int):
                     current = base
                     continue
-                if depth >= MAX_DELTA_DEPTH:
-                    raise LimitError("REF_DELTA bases nest too deeply")
                 assert isinstance(base, bytes)
-                found = self._read(base.hex(), limit, depth + 1)
+                found = self._read(base.hex(), limit, depth + len(chain), budget, visiting)
                 if found is None:
                     raise ParseError(f"the delta base {base.hex()[:12]} is missing")
                 result_kind, result = found
@@ -497,15 +516,29 @@ class ObjectStore:
             result = apply_delta(result, delta, limit=limit)
         return result_kind, result
 
-    def _read(self, oid: str, limit: int, depth: int = 0) -> tuple[str, bytes] | None:
+    def _read(
+        self,
+        oid: str,
+        limit: int,
+        depth: int = 0,
+        budget: list[int] | None = None,
+        visiting: set[str] | None = None,
+    ) -> tuple[str, bytes] | None:
         raw_id = self._check_id(oid)
+        if budget is None:
+            budget = [MAX_INFLATED_PER_READ]
+        if visiting is None:
+            visiting = set()
+        if oid in visiting:
+            raise ParseError(f"object {oid[:12]} is its own delta base")
+        visiting.add(oid)
         path = self._loose_path(oid)
         if path is not None:
             return self._read_loose(path, oid, limit)
         for pack in self.packs():
             offset = pack.find(raw_id)
             if offset is not None:
-                kind, body = self._read_packed(pack, offset, limit, depth)
+                kind, body = self._read_packed(pack, offset, limit, depth, budget, visiting)
                 self._verify(oid, kind, body)
                 return kind, body
         return None

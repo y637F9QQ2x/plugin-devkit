@@ -133,8 +133,48 @@ def test_a_tag_named_after_the_version_with_another_version_inside(tmp_path):
     repo.lightweight_tag("1.0.0", old)  # misnamed: its plugin.json says 0.9.0
     set_version(root, "1.0.0")
     repo.commit_files(plugin_files(root), "now", old)
-    (issue,) = check_release_ready(root)
+    misnamed, issue = check_release_ready(root)
     assert issue.code == "release-tag-missing" and 'tag "1.0.0" exists, but its plugin.json has another version' in issue.message
+    assert misnamed.code == "release-tag-misnamed" and misnamed.severity == WARNING
+    assert 'tag "1.0.0" names version 1.0.0, but its plugin.json says "0.9.0"' in misnamed.message
+
+
+@pytest.mark.parametrize(
+    ("tag", "version", "misnamed"),
+    [("1.0.0", "1.1.0", True), ("v1.1.0", "1.1.0", False), ("1.1", "1.1.0", False), ("stable", "1.1.0", False)],
+)
+def test_tags_whose_name_and_plugin_json_disagree(tmp_path, tag, version, misnamed):
+    root = str(tmp_path / "r")
+    write_plugin(root)
+    repo = MockRepo(root)
+    set_version(root, version)
+    repo.lightweight_tag(tag, repo.commit_files(plugin_files(root), "release", repo.second))
+    found = [issue for issue in check_release_ready(root) if issue.code == "release-tag-misnamed"]
+    if misnamed:
+        (issue,) = found
+        assert issue.severity == WARNING and issue.field == "git"
+        assert f'its plugin.json says "{version}"' in issue.message
+    else:
+        assert found == []
+
+
+def test_the_newest_version_tags_are_read_first(tmp_path, monkeypatch):
+    import plugin_devkit.core.release_checker as release_checker
+
+    root = str(tmp_path / "r")
+    write_plugin(root)
+    repo = MockRepo(root)
+    commit = repo.second
+    for version in ("1.0.1", "1.0.2", "9.0.0", "1.0.0"):  # tag names sort 9.0.0 last
+        set_version(root, version)
+        commit = repo.commit_files(plugin_files(root), version, commit)
+        repo.lightweight_tag(version, commit)
+    assert codes(root) == ["release-version-behind-tag"]
+    monkeypatch.setattr(release_checker, "MAX_SCANNED_TAGS", 3)
+    issues = check_release_ready(root)
+    assert [issue.code for issue in issues] == ["release-tags-truncated", "release-version-behind-tag"]
+    assert issues[0].severity == INFO and "only the 3 newest version tags of 4 were checked" in issues[0].message
+    assert 'version "9.0.0" of tag "9.0.0"' in issues[1].message
 
 
 @pytest.mark.parametrize(
@@ -218,6 +258,10 @@ def _git(cwd: str, *args: str) -> str:
 
 
 @pytest.mark.skipif(GIT is None, reason="git is not installed")
+@pytest.mark.skipif(
+    not os.environ.get("PLUGIN_DEVKIT_REAL_BINARIES"),
+    reason="opt-in (PLUGIN_DEVKIT_REAL_BINARIES=1): drives the uncontrolled system git; the synthetic repository tests cover the parsers",
+)
 @pytest.mark.parametrize("ref_format", ["files", "reftable"])
 def test_release_readiness_against_real_git(tmp_path, ref_format):
     root = str(tmp_path / "plugin")

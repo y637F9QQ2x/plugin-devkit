@@ -14,6 +14,7 @@ from devkit_helpers import LICENSE_TEXT, VALID_README, valid_manifest, write_fil
 from plugin_devkit.core.issues import ERROR, INFO, WARNING
 from plugin_devkit.core.jsonsafe import key_lines, trailing_comma_line
 from plugin_devkit.core.linter import (
+    EXTENSION_MANAGER_INSTRUCTION,
     LONGDESCRIPTION_MIN,
     RECOMMENDED_KEYS,
     REQUIRED_KEYS,
@@ -171,6 +172,17 @@ def test_installinstructions_notes():
     issues = lint(changed(platforms=["Linux"], installinstructions={"Linux": "copy it", "Windows": "copy it", "Darwin": ""}))
     assert codes(issues) == ["installinstructions-unlisted-platform", "obsolete-installinstructions"]
     assert all(issue.severity == INFO for issue in issues)
+
+
+def test_the_extension_manager_sentence_is_not_an_obsolete_install_note():
+    assert EXTENSION_MANAGER_INSTRUCTION == "Install via the Extension Manager (Plugins > Manage Extensions)."
+    canonical = {platform: EXTENSION_MANAGER_INSTRUCTION for platform in ("Darwin", "Linux", "Windows")}
+    assert lint(changed(installinstructions=canonical, dependencies={})) == []
+    padded = {platform: f"  {EXTENSION_MANAGER_INSTRUCTION}\n" for platform in ("Darwin", "Linux", "Windows")}
+    assert lint(changed(installinstructions=padded)) == []
+    for other in ("Copy the folder into the plugins folder.", EXTENSION_MANAGER_INSTRUCTION + " Then restart."):
+        issues = lint(changed(installinstructions={**canonical, "Linux": other}))
+        assert codes(issues) == ["obsolete-installinstructions"] and issues[0].severity == INFO
 
 
 def test_requirements_are_checked_with_the_manifest():

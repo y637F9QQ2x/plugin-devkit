@@ -179,6 +179,27 @@ def test_run_in_background_delivers_results():
     assert results == [42] and task.finished
     assert task.progress_history == ["Working...", "Working: step one"]
     assert bn.BackgroundTaskThread.started == [task]
+    assert task.can_cancel is True
+
+
+def test_cancelled_background_task_shows_nothing():
+    results = []
+    steps = []
+
+    def job(progress):
+        steps.append("started")
+        progress("step one")
+        steps.append("went on")
+        return 42
+
+    task = adapter._Task("Working", job, results.append)
+    assert task.can_cancel is True
+    task.cancel()  # the user cancels before the job reports its first step
+    task.start()
+    assert steps == ["started"] and results == [] and task.finished
+    assert task.progress_history == ["Working..."]
+    assert bn.logged("info", "Working was cancelled")
+    assert bn.reports == [] and bn.message_boxes == [] and not bn.logged("error")
 
 
 def test_run_in_background_reports_failures():

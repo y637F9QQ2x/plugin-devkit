@@ -67,14 +67,22 @@ _SETEXT = re.compile(r" {0,3}(=+|-+)[ \t]*")
 _LIST_ITEM = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)")
 _THEMATIC = re.compile(r"(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}")
 _HTML_START = re.compile(r"<(?:[A-Za-z][A-Za-z0-9\-]*|/[A-Za-z]|!|\?)")
-_HTML_HEADING = re.compile(r"<h([1-6])(?:\s[^<>]{0,500})?>([\s\S]{0,300}?)</h\1\s*>", re.IGNORECASE)
+# Every part of _HTML_HEADING is bounded, so a match is at most 2+1+501+1+300+4+64+1 = 874 characters
+# long. find_headings matches it only at _HTML_HEADING_START candidates, each within a window of
+# _HTML_HEADING_SPAN characters, so no single regex call scans the whole document.
+_HTML_HEADING = re.compile(r"<h([1-6])(?:\s[^<>]{0,500})?>([\s\S]{0,300}?)</h\1\s{0,64}>", re.IGNORECASE)
+_HTML_HEADING_START = re.compile(r"<h[1-6]", re.IGNORECASE)
+_HTML_HEADING_SPAN = 1024  # at least the longest possible _HTML_HEADING match
 _HTML_TAG = re.compile(r"<(img|source|object|embed|a)\b([^<>]{0,4096})>", re.IGNORECASE)
 _HTML_URL_ATTR = re.compile(
     r"""(?:^|[\s/])(data-src|srcset|src|href|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""", re.IGNORECASE
 )
+# Target and title, a title alone (after at least one blank), or neither. The alternatives do not
+# compete for the same run of blanks, so a long run followed by a non-blank character stays linear.
 _DEFINITION = re.compile(
-    r" {0,3}\[((?:[^\[\]\\]|\\.){1,999})\]:[ \t]*(?:<([^<>]*)>|(\S+))?"
-    r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*"
+    r" {0,3}\[((?:[^\[\]\\]|\\.){1,999})\]:"
+    r"(?:[ \t]*(?:<([^<>]*)>|(\S+))(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?"
+    r"|[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*"
 )
 _DEFINITION_TARGET = re.compile(r"[ \t]*(?:<([^<>]*)>|(\S+))(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*")
 _SPECIALS = re.compile(r"[\[\]()<>\"']")
@@ -89,7 +97,9 @@ _MD_IMAGE = re.compile(r"!\[([^\[\]]{0,999})\]\([^()]{0,2048}\)")
 _MD_LINK = re.compile(r"\[([^\[\]]{0,999})\](?:\([^()]{0,2048}\)|\[[^\[\]]{0,999}\])")
 _TAGS = re.compile(r"<[^<>]{0,500}>")
 _MARKUP = re.compile(r"[*`~]+")
-_UNDERSCORES = re.compile(r"(?<!\w)_+|_+(?!\w)")
+# The second alternative may start only at the first underscore of a run, so a long run costs O(run)
+# instead of backtracking from every underscore inside it; the matches are the same.
+_UNDERSCORES = re.compile(r"(?<!\w)_+|(?<!_)_+(?!\w)")
 _HTML_BLOCK_TAGS = frozenset(
     "address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div "
     "dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe "
@@ -568,9 +578,17 @@ def find_headings(source: str | Document) -> list[Heading]:
                 continue
     joined, starts = _joined(document, document.code_free)
     if "<" in joined:
-        for match in _HTML_HEADING.finditer(joined):
+        position = 0
+        for candidate in _HTML_HEADING_START.finditer(joined):
             if len(headings) >= MAX_HEADINGS:
                 break
+            start = candidate.start()
+            if start < position:
+                continue  # inside the previous heading, as finditer would skip it
+            match = _HTML_HEADING.match(joined, start, start + _HTML_HEADING_SPAN)
+            if match is None:
+                continue
+            position = match.end()
             number = bisect.bisect_right(starts, match.start())
             headings.append(Heading(int(match.group(1)), heading_text(match.group(2)), number, "html"))
     headings.sort(key=lambda heading: heading.line)
@@ -714,10 +732,14 @@ def _inline_target(index: _TextIndex, opening: int) -> tuple[str, int] | None:
 
 
 def _reference_target(
-    index: _TextIndex, close: int, label_text: str, definitions: dict[str, str]
+    index: _TextIndex, close: int, label_start: int, definitions: dict[str, str]
 ) -> tuple[str, int, str] | None:
+    """The target of the bracketed text ``line[label_start:close]``: inline, full, collapsed or
+    shortcut reference. The label is sliced only when it is short enough to be one, so nested
+    brackets cannot make the scan quadratic."""
     line = index.line
     after = close + 1
+    short = close - label_start <= MAX_LABEL
     if after < index.length and line[after] == "(":
         target = _inline_target(index, after)
         if target is not None:
@@ -726,11 +748,18 @@ def _reference_target(
         label_close = index.brackets.get(after)
         if label_close is not None and label_close - after - 1 <= MAX_LABEL:
             label = line[after + 1 : label_close]
-            key = _label_key(label if label.strip() else label_text)
+            if label.strip():
+                key = _label_key(label)
+            elif short:
+                key = _label_key(line[label_start:close])
+            else:
+                key = ""
             if key and key in definitions:
                 return definitions[key], label_close + 1, "reference"
-    key = _label_key(label_text)
-    if key and len(label_text) <= MAX_LABEL and key in definitions:
+    if not short:
+        return None
+    key = _label_key(line[label_start:close])
+    if key and key in definitions:
         return definitions[key], after, "reference"
     return None
 
@@ -771,10 +800,10 @@ def _markdown_images(text: str, starts: list[int], first: int, definitions: dict
         resume = start + 2
         close = index.brackets.get(start + 1)
         if start not in index.escaped and close is not None:
-            alt = text[start + 2 : close]
-            target = _reference_target(index, close, alt, definitions)
+            target = _reference_target(index, close, start + 2, definitions)
             if target is not None:
                 url, end, syntax = target
+                alt = text[start + 2 : close]  # found images do not overlap, so slicing stays O(n)
                 number = first + bisect.bisect_right(starts, start)
                 found.append(Image(url.strip(), number, syntax, " ".join(alt.split())))
                 resume = max(resume, end)
@@ -788,14 +817,14 @@ def _markdown_links(text: str, starts: list[int], first: int, definitions: dict[
             return
         if start in index.escaped or (start > 0 and text[start - 1] == "!" and start - 1 not in index.escaped):
             continue
-        label = text[start + 1 : close]
-        if label.startswith("^") or close - start - 1 > MAX_LABEL:
-            continue  # a footnote reference, or too long to be a label
+        if text[start + 1 : start + 2] == "^" or close - start - 1 > MAX_LABEL:
+            continue  # a footnote reference, or too long to be a label (tested before slicing it)
         if start > 0 and text[start - 1] == "]":
             continue  # the second part of a full reference link, handled with the first
-        target = _reference_target(index, close, label, definitions)
+        target = _reference_target(index, close, start + 1, definitions)
         if target is None:
             continue
+        label = text[start + 1 : close]
         url, _, syntax = target
         number = first + bisect.bisect_right(starts, start)
         found.append(Link(url.strip(), number, syntax, " ".join(heading_text(label).split())))

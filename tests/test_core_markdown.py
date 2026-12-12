@@ -1,13 +1,17 @@
-"""Markdown scanning: CommonMark known answers, code/comment skipping, URL rules, caps."""
+"""Markdown scanning: known answers for the CommonMark image forms, code/comment skipping,
+URL rules, caps."""
 
 from __future__ import annotations
 
+import bisect
 import random
+import re
 import time
 
 import pytest
-from devkit_helpers import FUZZ_ITERATIONS
+from devkit_helpers import FUZZ_ITERATIONS, VALID_README, write_plugin
 
+from plugin_devkit.core import markdown
 from plugin_devkit.core.issues import ERROR, WARNING
 from plugin_devkit.core.markdown import (
     MAX_CHARS,
@@ -15,46 +19,59 @@ from plugin_devkit.core.markdown import (
     classify_image,
     find_headings,
     find_images,
+    find_links,
     first_heading,
     heading_text,
     image_issues,
     parse,
     url_kind,
 )
+from plugin_devkit.core.readme_checker import check_readme
+from plugin_devkit.core.repo import lint_folder
+
+# The patterns before they were made linear, to prove the replacements match exactly the same.
+_OLD_UNDERSCORES = re.compile(r"(?<!\w)_+|_+(?!\w)")
+_OLD_DEFINITION = re.compile(
+    r" {0,3}\[((?:[^\[\]\\]|\\.){1,999})\]:[ \t]*(?:<([^<>]*)>|(\S+))?"
+    r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?[ \t]*"
+)
+_LONG_DEFINITION = "[a]:" + " " * 200_000 + "\f"
 
 
 def urls(text: str) -> list[str]:
     return [image.url for image in find_images(text)]
 
 
-# Known answers: image examples from the CommonMark 0.31.2 specification, section 6.4.
+# Known answers for the image forms the CommonMark specification defines (inline images, full,
+# collapsed and shortcut references, nesting and escapes). The inputs were written for this
+# test suite; none is taken from the specification's examples.
 @pytest.mark.parametrize(
     ("markdown", "expected"),
     [
-        ('![foo](/url "title")', ["/url"]),
-        ('![foo *bar*]\n\n[foo *bar*]: train.jpg "train & tracks"', ["train.jpg"]),
-        ("![foo ![bar](/url)](/url2)", ["/url2"]),
-        ("![foo [bar](/url)](/url2)", ["/url2"]),
-        ('![foo *bar*][]\n\n[foo *bar*]: train.jpg "train & tracks"', ["train.jpg"]),
-        ('![foo *bar*][foobar]\n\n[FOOBAR]: train.jpg "train & tracks"', ["train.jpg"]),
-        ("![foo](train.jpg)", ["train.jpg"]),
-        ('My ![foo bar](/path/to/train.jpg  "title"   )', ["/path/to/train.jpg"]),
-        ("![foo](<url>)", ["url"]),
-        ("![](/url)", ["/url"]),
-        ("![foo][bar]\n\n[bar]: /url", ["/url"]),
-        ("![foo][bar]\n\n[BAR]: /url", ["/url"]),
-        ('![foo][]\n\n[foo]: /url "title"', ["/url"]),
-        ('![*foo* bar][]\n\n[*foo* bar]: /url "title"', ["/url"]),
-        ('![Foo][]\n\n[foo]: /url "title"', ["/url"]),
-        ('![foo]\n\n[foo]: /url "title"', ["/url"]),
-        ('![*foo* bar]\n\n[*foo* bar]: /url "title"', ["/url"]),
-        ('![[foo]]\n\n[[foo]]: /url "title"', []),
-        ('![Foo]\n\n[foo]: /url "title"', ["/url"]),
-        ('!\\[foo]\n\n[foo]: /url "title"', []),
-        ('\\![foo]\n\n[foo]: /url "title"', []),
+        ('![logo](img/logo.png "The logo")', ["img/logo.png"]),
+        ('![a _bold_ name]\n\n[a _bold_ name]: pics/name.png "Caption"', ["pics/name.png"]),
+        ("![outer ![inner](in.png) text](out.png)", ["out.png"]),
+        ("![outer [link](page.html) text](out.png)", ["out.png"]),
+        ('![a _bold_ name][]\n\n[a _bold_ name]: pics/name.png "Caption"', ["pics/name.png"]),
+        ("![a _bold_ name][Shot-Ref]\n\n[SHOT-ref]: pics/name.png 'Caption'", ["pics/name.png"]),
+        ("![chart](charts/q1.svg)", ["charts/q1.svg"]),
+        ('Text ![two words](/static/two.png   "caption"    ) more text', ["/static/two.png"]),
+        ("![pointy](<diagram 1.png>)", ["diagram 1.png"]),
+        ("![](/blank-alt.png)", ["/blank-alt.png"]),
+        ("![icon][ref-1]\n\n[ref-1]: /icons/a.png", ["/icons/a.png"]),
+        ("![icon][ref-1]\n\n[REF-1]: /icons/b.png", ["/icons/b.png"]),
+        ("![icon][]\n\n[icon]: /icons/c.png (Icon)", ["/icons/c.png"]),
+        ('![_em_ icon][]\n\n[_em_ icon]: /icons/d.png "Icon"', ["/icons/d.png"]),
+        ("![ICON][]\n\n[icon]: /icons/e.png", ["/icons/e.png"]),
+        ("![icon]\n\n[icon]: /icons/f.png 'Icon'", ["/icons/f.png"]),
+        ("![_em_ icon]\n\n[_em_ icon]: /icons/g.png", ["/icons/g.png"]),
+        ("![[icon]]\n\n[[icon]]: /icons/h.png", []),  # an unescaped bracket cannot be in a label
+        ("![Icon]\n\n[ICON]: /icons/i.png", ["/icons/i.png"]),
+        ("!\\[icon]\n\n[icon]: /icons/j.png", []),  # an escaped "[" starts no image
+        ("\\![icon]\n\n[icon]: /icons/k.png", []),  # an escaped "!" leaves a link, not an image
     ],
 )
-def test_commonmark_image_examples(markdown, expected):
+def test_image_forms_known_answers(markdown, expected):
     assert urls(markdown) == expected
 
 
@@ -297,14 +314,108 @@ def test_document_is_truncated_at_the_cap():
         "\n" * 200_000,
         "# " + "#" * 200_000,
         "- - " * 50_000 + "x",
+        "# a" + "_" * 200_000 + "a",
+        "a" + "_" * 200_000 + "a\n===",
+        ("[a" + "_" * 900 + "a](https://x) ") * 1000,
+        _LONG_DEFINITION,
+        "[a]:" + "\t" * 200_000 + "\u3000",
+        "<h1>" * 250_000,
+        "<H2 " + "a" * 500 + ">" * 200_000,
+        "![" * 250_000 + "]" * 250_000,
+        "[" * 500_000 + "]" * 500_000,
     ],
 )
 def test_pathological_inputs_finish_quickly(text):
     started = time.perf_counter()
     find_images(text)
     find_headings(text)
+    find_links(text)
     # A generous bound: only a quadratic (or worse) regression takes this long, even on a busy shared CI runner.
     assert time.perf_counter() - started < 30
+
+
+def test_long_underscore_heading_is_checked_quickly():
+    text = "# a" + "_" * 200_000 + "a"
+    started = time.perf_counter()
+    issues = check_readme(text)
+    assert time.perf_counter() - started < 30
+    assert "readme-no-usage" in {issue.code for issue in issues}
+    assert find_headings(text)[0].text == "a" + "_" * 200_000 + "a"
+
+
+def test_long_blank_reference_definition_is_linted_quickly(tmp_path):
+    readme = VALID_README + "\n" + _LONG_DEFINITION + "\n"
+    root = write_plugin(str(tmp_path / "plugin"), readme=readme)
+    started = time.perf_counter()
+    links = find_links(readme)
+    issues = lint_folder(root)
+    assert time.perf_counter() - started < 30
+    assert [link.url for link in links] == ["https://github.com/jane/sample-tool/blob/main/LICENSE"]
+    assert isinstance(issues, list)
+
+
+def test_heading_text_underscores_match_the_previous_pattern(monkeypatch):
+    rng = random.Random(1092)
+    alphabet = "_a1 .\u00e9\t-*`"
+    samples = []
+    for _ in range(FUZZ_ITERATIONS):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randrange(0, 40)))
+        samples.append(text)
+        assert markdown._UNDERSCORES.sub("", text) == _OLD_UNDERSCORES.sub("", text), text
+    new = [heading_text(text) for text in samples]
+    monkeypatch.setattr(markdown, "_UNDERSCORES", _OLD_UNDERSCORES)
+    assert new == [heading_text(text) for text in samples]
+
+
+def test_definition_pattern_matches_the_previous_pattern():
+    rng = random.Random(1075)
+    pieces = [" ", "\t", " ", "\t", "<u>", "<a b>", "<", ">", "url", "x", '"t"', "'t'", "(t)", '"', "'", "(", ")",
+              "\f", "\u3000", "\u00a0", "]:", "[", "\\]", "a"]
+    heads = ["[a]:", " [a]:", "   [b c]:", "    [a]:", "[a\\]b]:", "[]:", "[a]", "x[a]:"]
+    for _ in range(FUZZ_ITERATIONS):
+        line = rng.choice(heads) + "".join(rng.choice(pieces) for _ in range(rng.randrange(0, 10)))
+        old = _OLD_DEFINITION.fullmatch(line)
+        new = markdown._DEFINITION.fullmatch(line)
+        assert (old is None) == (new is None), repr(line)
+        if old is not None:
+            assert old.groups() == new.groups(), repr(line)
+
+
+def test_windowed_html_heading_scan_matches_one_finditer_over_the_document():
+    old = re.compile(r"<h([1-6])(?:\s[^<>]{0,500})?>([\s\S]{0,300}?)</h\1\s*>", re.IGNORECASE)
+    rng = random.Random(8128)
+    pieces = ["<h1>", "<H2 class='x'>", "</h1>", "</H2 >", "</h2\n>", "<h3>", "</h3>", "<h7>", "text", " ", "\n",
+              "<", ">", "x" * 120, "`<h1>code</h1>`", "<!-- <h1>c</h1> -->", "\n```\n<h1>f</h1>\n```\n"]
+    compared = 0
+    for _ in range(FUZZ_ITERATIONS):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randrange(0, 30)))
+        document = parse(text)
+        joined, starts = markdown._joined(document, document.code_free)
+        expected = [
+            (int(match.group(1)), heading_text(match.group(2)), bisect.bisect_right(starts, match.start()))
+            for match in old.finditer(joined)
+        ]
+        found = [(h.level, h.text, h.line) for h in find_headings(document) if h.style == "html"]
+        assert found == expected, repr(text)
+        compared += len(expected)
+    assert compared > FUZZ_ITERATIONS // 10  # the inputs really contain headings
+
+
+def test_html_headings_with_spaced_or_multiline_markup():
+    text = 'intro\n\n<h2>Title</h2   >\n\n<H3 class="x">A\nB</h3>'
+    assert [(h.level, h.text, h.line, h.style) for h in find_headings(text)] == [
+        (2, "Title", 3, "html"),
+        (3, "A B", 5, "html"),
+    ]
+
+
+def test_long_alt_text_and_collapsed_references():
+    (image,) = find_images("![" + "a" * 5000 + "](https://example.com/y.png)")
+    assert (image.url, image.syntax, image.alt) == ("https://example.com/y.png", "inline", "a" * 5000)
+    (link,) = find_links("[x][]\n\n[x]: https://example.com/x")
+    assert (link.url, link.line, link.syntax, link.text) == ("https://example.com/x", 1, "reference", "x")
+    (image,) = find_images("![x][]\n\n[x]: https://example.com/x.png")
+    assert (image.url, image.line, image.syntax, image.alt) == ("https://example.com/x.png", 1, "reference", "x")
 
 
 def test_fuzz_scanning_never_raises():

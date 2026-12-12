@@ -245,7 +245,7 @@ def test_fake_binaryninjaui_refuses_to_load_headless():
 
 def test_user_directory():
     assert bn.user_directory() == ""
-    bn.set_user_directory("/home/user/.binaryninja")
-    assert bn.user_directory() == "/home/user/.binaryninja"
+    bn.set_user_directory("/srv/bn-user-folder")
+    assert bn.user_directory() == "/srv/bn-user-folder"
     bn.reset()
     assert bn.user_directory() == ""

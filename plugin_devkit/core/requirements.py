@@ -39,7 +39,9 @@ MAX_REQUIREMENTS = 5000
 MAX_MARKER_DEPTH = 32
 MAX_REPORTED = 50
 
-_COMMENT = re.compile(r"(^|\s+)#.*$")
+# A run of blanks is entered only at its start, so re.sub does not retry (and backtrack) from every
+# blank inside a long run; the leftmost match is the same as with r"(^|\s+)#.*$".
+_COMMENT = re.compile(r"(^|(?<!\s)\s+)#.*$")
 _NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._\-]*[A-Za-z0-9])?")
 _NORMALIZE = re.compile(r"[-_.]+")
 _RELEASE = r"[0-9]+(?:\.[0-9]+)*"
@@ -50,7 +52,8 @@ _PEP440 = (
 _VERSION = re.compile(_PEP440 + r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?", re.IGNORECASE)
 _VERSION_NO_LOCAL = re.compile(_PEP440, re.IGNORECASE)
 _WILDCARD = re.compile(r"v?(?:[0-9]+!)?" + _RELEASE + r"\.\*", re.IGNORECASE)
-_SPEC = re.compile(r"\s*(~=|===|==|!=|<=|>=|<|>)\s*([^\s,;()]*)\s*")
+# Matched against a stripped part (str.strip and \s agree on what is blank), so no two blank runs touch.
+_SPEC = re.compile(r"(~=|===|==|!=|<=|>=|<|>)\s*([^\s,;()]*)")
 _MARKER_TOKEN = re.compile(
     r"\s*(?:(?P<op><=|>=|!=|===|==|~=|<|>)|(?P<paren>[()])|(?P<string>'[^']*'|\"[^\"]*\")|(?P<word>[A-Za-z_][A-Za-z0-9_.]*))"
 )
@@ -82,7 +85,7 @@ MARKER_VARIABLES = frozenset(
 _VCS = re.compile(r"(?:git|hg|svn|bzr)\+", re.IGNORECASE)
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://")
 _ARCHIVE = re.compile(r"\.(?:whl|zip|tar\.gz|tgz|tar\.bz2|tar\.xz|tar)$", re.IGNORECASE)
-_DIRECT_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]*\s*(?:\[[^\]]*\])?\s*@")
+_DIRECT_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]*\s*(?:\[[^\]]*\]\s*)?@")
 _HARMLESS_OPTIONS = frozenset({"--hash"})
 BINARY_NINJA_PACKAGES = frozenset({"binaryninja", "binaryninjaui"})
 
@@ -240,7 +243,7 @@ def _specifiers(text: str) -> tuple[tuple[str, str], ...]:
         return ()
     result = []
     for part in body.split(","):
-        match = _SPEC.fullmatch(part)
+        match = _SPEC.fullmatch(part.strip())
         if match is None:
             raise ParseError(f"{part.strip()[:40]!r} is not a version specifier such as >=1.0")
         _check_specifier(match.group(1), match.group(2))

@@ -1,5 +1,7 @@
 """Markdown block structure (code blocks, containers, HTML blocks), multi-line inlines,
-links and the display rules, checked against CommonMark 0.31.2 examples."""
+links and the display rules, checked against the rules of the CommonMark 0.31.2
+specification. The inputs were written for this test suite; comments name the
+specification sections and examples whose rule they exercise."""
 
 from __future__ import annotations
 

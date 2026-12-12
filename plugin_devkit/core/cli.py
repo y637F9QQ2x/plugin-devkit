@@ -22,7 +22,8 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from typing import Sequence, TextIO
+from types import MappingProxyType
+from typing import Mapping, Sequence, TextIO
 
 from .. import __version__
 from .errors import DevkitError, ParseError
@@ -51,7 +52,9 @@ EXIT_PASS = 0
 EXIT_FAIL = 1
 EXIT_USAGE = 2
 FORMATS: tuple[str, ...] = ("text", "markdown", "json", "github", "sarif")
-TITLES = {"lint": "Lint Plugin Folder", "readme": "Check README", "release": "Check Release Readiness"}
+TITLES: Mapping[str, str] = MappingProxyType(
+    {"lint": "Lint Plugin Folder", "readme": "Check README", "release": "Check Release Readiness"}
+)
 """Report titles: the same names as the Binary Ninja commands."""
 
 

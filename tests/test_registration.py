@@ -88,7 +88,15 @@ def test_second_register_call_is_a_no_op(package_name):
 
 def test_missing_binaryninja_is_tolerated(package_name, monkeypatch):
     monkeypatch.setitem(sys.modules, "binaryninja", None)
-    _load_root(package_name)  # the ImportError is swallowed by the entry point
+    _load_root(package_name)  # the entry point tolerates only an ImportError for binaryninja itself
+    assert bn.PluginCommand.registered == []
+
+
+def test_real_import_errors_are_raised(package_name, monkeypatch):
+    # A broken import inside the plugin (here: its plugin module cannot be imported) must not be hidden.
+    monkeypatch.setitem(sys.modules, f"{package_name}.plugin_devkit.plugin", None)
+    with pytest.raises(ImportError):
+        _load_root(package_name)
     assert bn.PluginCommand.registered == []
 
 

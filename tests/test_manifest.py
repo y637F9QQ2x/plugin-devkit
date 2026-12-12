@@ -9,6 +9,8 @@ import re
 import pytest
 
 from plugin_devkit import __version__
+from plugin_devkit.core.markdown import display_issues
+from plugin_devkit.plugin import COMMANDS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,6 +23,8 @@ REQUIRED = {
     "longdescription": str,
     "license": dict,
     "platforms": list,
+    "installinstructions": dict,
+    "dependencies": dict,
     "version": str,
     "author": str,
     "minimumbinaryninjaversion": int,
@@ -29,6 +33,7 @@ VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?")
 ALLOWED_TYPES = {"core", "ui", "architecture", "binaryview", "helper", "sync"}
 FORBIDDEN_NAME_WORDS = ("binary ninja", "binja", "plugin", "extension")
 PLATFORMS = ["Darwin", "Linux", "Windows"]
+INSTALL_INSTRUCTION = "Install via the Extension Manager (Plugins > Manage Extensions)."
 
 
 def _read(name: str) -> str:
@@ -59,11 +64,12 @@ def test_types(manifest):
     assert set(manifest["type"]) <= ALLOWED_TYPES
 
 
-def test_platforms_and_no_obsolete_keys(manifest):
+def test_platforms_install_instructions_and_dependencies(manifest):
     assert manifest["platforms"] == PLATFORMS
-    # installinstructions is not shown since Binary Ninja 4.1, and Python dependencies
-    # come from requirements.txt, so neither key is written.
-    assert "installinstructions" not in manifest and "dependencies" not in manifest
+    # Not shown since Binary Ninja 4.1, but the key is kept with the one sentence that points to the
+    # Extension Manager; there are no dependencies (standard library only).
+    assert manifest["installinstructions"] == {platform: INSTALL_INSTRUCTION for platform in PLATFORMS}
+    assert manifest["dependencies"] == {}
 
 
 def test_name(manifest):
@@ -77,12 +83,29 @@ def test_name(manifest):
 def test_descriptions(manifest):
     assert manifest["description"] == "Lints plugin.json and READMEs, checks releases, scaffolds tested plugins"
     assert 0 < len(manifest["description"]) <= 80 and "\n" not in manifest["description"]
-    assert manifest["longdescription"] == ""  # the Extension Manager then shows README.md
+
+
+def test_longdescription_is_what_the_extension_manager_shows(manifest):
+    # 100 or more characters: the Extension Manager shows it instead of README.md, whose relative
+    # LICENSE link would not resolve there. It must describe only what the plugin does.
+    text = manifest["longdescription"]
+    assert len(text) >= 100 and text == text.strip()
+    assert "\n\n## Features\n\n" in text and "\n\n## Usage\n\n" in text
+    assert display_issues(text, "longdescription") == []  # absolute image and link URLs only
+    for label, _, _ in COMMANDS:
+        assert label in text, label
+    assert "`Plugins > Author Devkit`" in text and "`Settings > Author Devkit`" in text
+    assert "python -m plugin_devkit.core.cli lint PATH" in text
+    # The Extension Manager shows this text, not the README, so it credits the projects too.
+    for name in ("Vector35/community-plugins", "Vector35/plugin_actions", "Vector35/sample_plugin"):
+        assert name in text, name
+    assert "not affiliated with or endorsed by Vector 35" in text
+    assert "Kazuma" not in text  # no byline in shipped prose
 
 
 def test_version(manifest):
     assert VERSION_RE.fullmatch(manifest["version"])
-    assert manifest["version"] == "1.0.0" == __version__
+    assert manifest["version"] == "1.1.0" == __version__
 
 
 def test_author_minimum_version_and_dependencies(manifest):
@@ -114,7 +137,7 @@ def test_repository_files():
     for name in ("__init__.py", "plugin.py", "bn_adapter.py", "core/__init__.py"):
         assert os.path.isfile(os.path.join(ROOT, "plugin_devkit", name)), name
     ignored = set(_read(".gitignore").split())
-    assert {"__pycache__/", "*.pyc", ".pytest_cache/", "*.bndb", "dist/", "*.egg-info/", ".coverage"} <= ignored
+    assert {"__pycache__/", "*.pyc", ".pytest_cache/", "*.bndb", "dist/", "*.egg-info/", ".coverage", "htmlcov/"} <= ignored
     pyproject = _read("pyproject.toml")
     assert "[tool.pytest.ini_options]" in pyproject
     assert 'testpaths = ["tests"]' in pyproject

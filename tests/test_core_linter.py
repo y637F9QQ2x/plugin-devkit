@@ -151,8 +151,7 @@ CASES: list[tuple[str, Callable[[], Any], str, str]] = [
     ("version-long", lambda: changed(version="12345678901234.0.0"), "version-too-long", "version"),
     ("author-long", lambda: changed(author="A" * 200), "author-too-long", "author"),
     ("license-name-long", lambda: changed(license={"name": "N" * 129, "text": LICENSE_TEXT}), "license-name-too-long", "license.name"),
-    ("license-not-spdx", lambda: changed(license={"name": "Proprietary", "text": LICENSE_TEXT}), "license-name-not-spdx", "license.name"),
-    ("license-deprecated-spdx", lambda: changed(license={"name": "GPL-3.0", "text": LICENSE_TEXT}), "license-name-spdx-deprecated", "license.name"),
+    ("license-not-spdx", lambda: changed(license={"name": "Proprietary License", "text": LICENSE_TEXT}), "license-name-not-spdx", "license.name"),
     ("install-obsolete", lambda: changed(installinstructions={"Linux": "pip install it"}), "obsolete-installinstructions", "installinstructions"),
     ("install-unlisted", lambda: changed(platforms=["Linux"], installinstructions={"Windows": "copy it"}), "installinstructions-unlisted-platform", "installinstructions.Windows"),
     ("license-type", lambda: changed(license="MIT"), "wrong-type", "license"),
@@ -347,6 +346,21 @@ def test_running_build_comparison():
 
 
 # --------------------------------------------------------------- robustness
+
+
+@pytest.mark.parametrize(
+    ("name", "forbidden"),
+    [
+        ("PlugIn Helper", True),
+        ("Plug In Helper", True),
+        ("Plug-In Helper", True),
+        ("MyPlugin", True),
+        ("Plugboard", False),
+        ("Spline Tools", False),
+    ],
+)
+def test_the_word_plugin_in_any_spelling(name, forbidden):
+    assert ("name-forbidden-word" in [issue.code for issue in name_problems(name)]) is forbidden
 
 
 def test_name_problems_alone():

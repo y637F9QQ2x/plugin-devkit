@@ -1,12 +1,17 @@
-"""license.name: SPDX identifiers and the license family and version it names."""
+"""license.name: the form of an SPDX expression and the license family and version it names.
+
+The license "texts" below are synthetic: only the title or version line (or one
+short clause) that the family markers look for, never a license document."""
 
 from __future__ import annotations
 
-import pytest
-from devkit_helpers import LICENSE_TEXT
+import random
 
+import pytest
+from devkit_helpers import FUZZ_ITERATIONS, LICENSE_TEXT
+
+from plugin_devkit.core import licenses, spdx
 from plugin_devkit.core.licenses import LicenseName, is_spdx_expression, license_name_issues, parse_license_name
-from plugin_devkit.core.spdx import DEPRECATED_LICENSE_IDS, EXCEPTION_IDS, LICENSE_IDS
 
 GPL2 = "GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n..."
 GPL3 = "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n..."
@@ -25,10 +30,8 @@ def codes(name: str, text: str | None) -> list[str]:
     return [issue.code for issue in license_name_issues(name, text)]
 
 
-def test_spdx_data():
-    assert {"MIT", "Apache-2.0", "GPL-3.0-only", "BSD-3-Clause", "0BSD", "Unlicense"} <= LICENSE_IDS
-    assert {"GPL-3.0", "GPL-2.0+"} <= DEPRECATED_LICENSE_IDS <= LICENSE_IDS
-    assert "Classpath-exception-2.0" in EXCEPTION_IDS and len(LICENSE_IDS) > 500
+def test_the_expression_check_is_the_spdx_module():
+    assert licenses.is_spdx_expression is spdx.is_spdx_expression
 
 
 @pytest.mark.parametrize(
@@ -45,7 +48,7 @@ def test_spdx_data():
         ("DocumentRef-spdx-tool-1.2:LicenseRef-MIT-Style-2", True),
         ("MIT License", False),
         ("Apache 2.0", False),
-        ("GPL-3.0 WITH Nonsense", False),
+        ("GPL-3.0 WITH", False),
         ("MIT WITH", False),
         ("AND", False),
         ("", False),
@@ -55,6 +58,44 @@ def test_spdx_data():
 )
 def test_is_spdx_expression(name, valid):
     assert is_spdx_expression(name) is valid
+
+
+@pytest.mark.parametrize(
+    ("name", "valid"),
+    [
+        ("MIT", True),
+        ("MIT OR Apache-2.0", True),
+        ("(MIT AND BSD-3-Clause) OR GPL-2.0-or-later", True),
+        ("GPL-2.0-only WITH Classpath-exception-2.0", True),
+        ("((MIT))", True),
+        ("MIT OR", False),
+        ("AND MIT", False),
+        ("MIT Apache-2.0", False),
+        ("(MIT", False),
+        ("MIT ))", False),
+        ("()", False),
+        ("MIT OR OR Apache-2.0", False),
+        ("MIT (Apache-2.0)", False),
+        ("(MIT) Apache-2.0", False),
+        ("MIT WITH Classpath-exception-2.0 Apache-2.0", False),
+        ("WITH Classpath-exception-2.0", False),
+        ("(" * 65 + "MIT" + ")" * 65, False),
+    ],
+)
+def test_spdx_expression_grammar(name, valid):
+    assert is_spdx_expression(name) is valid
+
+
+def test_fuzz_spdx_expressions_never_raise():
+    rng = random.Random(6006)
+    tokens = ["MIT", "Apache-2.0", "GPL-2.0+", "LicenseRef-x", "Classpath-exception-2.0", "AND", "OR", "WITH",
+              "with", "(", ")", "nonsense", "", " "]
+    for _ in range(FUZZ_ITERATIONS):
+        name = " ".join(rng.choice(tokens) for _ in range(rng.randrange(0, 12)))
+        if rng.random() < 0.2:
+            name = name.replace(" ", "")
+        assert is_spdx_expression(name) in (True, False)
+        license_name_issues(name, LICENSE_TEXT if rng.random() < 0.5 else None)
 
 
 @pytest.mark.parametrize(
@@ -135,16 +176,19 @@ def test_mismatch_messages_name_the_other_version():
 def test_spdx_notes_and_suggestions():
     (issue,) = license_name_issues("Apache 2.0", None)
     assert issue.code == "license-name-not-spdx" and '"Apache-2.0"' in issue.message
-    (issue,) = license_name_issues("GPLv3", None)
+    assert "not written as an SPDX license expression" in issue.message
+    (issue,) = license_name_issues("GNU GPL v3", None)
     assert '"GPL-3.0-only" or GPL-3.0-or-later' in issue.message
     (issue,) = license_name_issues("MIT License", None)
     assert 'did you mean "MIT"?' in issue.message
-    (issue,) = license_name_issues("Apache-2.1", None)
-    assert issue.code == "license-name-not-spdx" and 'did you mean "Apache-2.0"?' in issue.message  # a close match
-    (issue,) = license_name_issues("Proprietary", None)
-    assert "did you mean" not in issue.message
-    (issue,) = license_name_issues("GPL-3.0", GPL3)
-    assert issue.code == "license-name-spdx-deprecated" and "GPL-3.0-only" in issue.message
-    (issue,) = license_name_issues("GPL-2.0 OR GPL-3.0", None)
-    assert issue.code == "license-name-spdx-deprecated" and "did you mean" not in issue.message
+    (issue,) = license_name_issues("Proprietary License", None)
+    assert issue.code == "license-name-not-spdx" and "did you mean" not in issue.message
+    for unversioned in ("GNU GPL", "BSD License"):  # a family without a version names no single identifier
+        (issue,) = license_name_issues(unversioned, None)
+        assert issue.code == "license-name-not-spdx" and "did you mean" not in issue.message, unversioned
+    # Only the form is checked: well-formed names are not reported, whether or not the SPDX
+    # License List has them (it is not bundled) or marks them deprecated.
+    for name in ("MIT", "GPLv3", "Proprietary", "GPL-3.0", "GPL-2.0 OR GPL-3.0", "Apache-2.1"):
+        assert license_name_issues(name, None) == [], name
+    assert codes("GPL-3.0", GPL3) == []
     assert license_name_issues("", None) == [] and license_name_issues(5, None) == []  # type: ignore[arg-type]

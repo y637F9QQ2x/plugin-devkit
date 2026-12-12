@@ -63,8 +63,12 @@ def _guarded(title: str) -> Callable[[Callable[..., None]], Callable[..., None]]
     return decorate
 
 
-def _summarize(bv: Any) -> None:
-    summary = summarize(adapter.collect_functions(bv))
+def _summarize(bv: Any, cancelled: Callable[[], bool] | None = None) -> None:
+    infos = adapter.collect_functions(bv, cancelled)
+    if cancelled is not None and cancelled():
+        adapter.log_info(f"{TITLE}: Summarize Functions was cancelled")
+        return
+    summary = summarize(infos)
     adapter.store_summary(bv, summary)
 @@IF settings@@
     if adapter.get_bool_setting(SETTING_COMMENT_LARGEST, False):
@@ -75,15 +79,15 @@ def _summarize(bv: Any) -> None:
 
 @@IF background@@
 class _SummaryTask(bn.BackgroundTaskThread):
-    """Summarizing walks every function, so it runs off the UI thread."""
+    """Summarizing walks every function, so it runs off the UI thread and can be cancelled."""
 
     def __init__(self, bv: Any) -> None:
-        bn.BackgroundTaskThread.__init__(self, f"{TITLE}: summarizing functions...", False)
+        bn.BackgroundTaskThread.__init__(self, f"{TITLE}: summarizing functions...", True)
         self.bv = bv
 
     def run(self) -> None:
         try:
-            _summarize(self.bv)
+            _summarize(self.bv, lambda: bool(self.cancelled))
         except Exception:
             adapter.log_error(f"Summarize Functions failed:\n{traceback.format_exc()}")
         finally:

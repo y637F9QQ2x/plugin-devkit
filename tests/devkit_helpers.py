@@ -512,8 +512,15 @@ DANGEROUS_MODULES = {
     "ctypes",
     "multiprocessing",
     "webbrowser",
+    "asyncio",
 }
-DANGEROUS_OS = {"system", "popen", "spawnl", "spawnv", "execv", "execl", "startfile", "fork"}
+DANGEROUS_OS = {"system", "popen", "startfile", "fork", "forkpty", "remove", "unlink"}
+DANGEROUS_OS_PREFIXES = ("spawn", "exec", "posix_spawn")
+
+
+def dangerous_os_name(name: str) -> bool:
+    """True for an ``os`` function plugin code must not use (process creation, deleting files)."""
+    return name in DANGEROUS_OS or name.startswith(DANGEROUS_OS_PREFIXES)
 NEWER_NAMES = {
     ("typing", "Self"),
     ("typing", "override"),
@@ -568,6 +575,8 @@ def rule_violations(path: str, source: str, package: str) -> list[str]:
         for name in names:
             if (module, name) in NEWER_NAMES:
                 problems.append(f"{path}: imports {module}.{name}, newer than Python 3.10")
+            if level == 0 and module == "os" and dangerous_os_name(name):
+                problems.append(f"{path}: imports os.{name}")
         if module.split(".")[0] == "tomllib":
             problems.append(f"{path}: imports tomllib")
     for node in ast.walk(tree):
@@ -575,12 +584,12 @@ def rule_violations(path: str, source: str, package: str) -> list[str]:
             function = node.func
             if isinstance(function, ast.Name) and function.id in DANGEROUS_CALLS:
                 problems.append(f"{path}:{node.lineno}: calls {function.id}")
-            if isinstance(function, ast.Attribute) and isinstance(function.value, ast.Name):
-                if function.value.id == "os" and function.attr in DANGEROUS_OS:
-                    problems.append(f"{path}:{node.lineno}: calls os.{function.attr}")
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             if (node.value.id, node.attr) in NEWER_NAMES:
                 problems.append(f"{path}:{node.lineno}: uses {node.value.id}.{node.attr}")
+            if node.value.id == "os" and dangerous_os_name(node.attr):
+                # Called or not: a reference such as ``run = os.system`` is as dangerous as a call.
+                problems.append(f"{path}:{node.lineno}: uses os.{node.attr}")
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and getattr(node, "type_params", None):
             problems.append(f"{path}:{node.lineno}: uses PEP 695 generics")
         if type(node).__name__ in {"TypeAlias", "TryStar"}:
@@ -597,8 +606,31 @@ def rule_violations(path: str, source: str, package: str) -> list[str]:
     return problems
 
 
+_CANONICAL_ENTRY_HANDLER = ast.dump(
+    ast.parse(
+        "try:\n"
+        "    pass\n"
+        "except ImportError as _exc:\n"
+        '    if __package__ and (_exc.name or "").partition(".")[0] != "binaryninja":\n'
+        "        raise\n"
+    ).body[0].handlers[0]  # type: ignore[attr-defined]
+)
+
+
 def entry_point_violations(source: str, package: str) -> list[str]:
-    """The root __init__.py must be: try: from .<pkg>.plugin import register as _r; _r() except ImportError: pass."""
+    """The root __init__.py must be::
+
+        try:
+            from .<pkg>.plugin import register as _r
+
+            _r()
+        except ImportError as _exc:
+            if __package__ and (_exc.name or "").partition(".")[0] != "binaryninja":
+                raise
+
+    Only a missing Binary Ninja API is tolerated; ``except ImportError: pass`` would
+    also hide real import bugs (a broken relative import, a renamed symbol).
+    """
     tree = ast.parse(source)
     handlers = [node for node in tree.body if isinstance(node, ast.Try)]
     if len(handlers) != 1:
@@ -615,4 +647,22 @@ def entry_point_violations(source: str, package: str) -> list[str]:
         problems.append("the entry point must call _r()")
     if not (len(handler.handlers) == 1 and getattr(handler.handlers[0].type, "id", "") == "ImportError"):
         problems.append("the entry point must catch ImportError only")
+        return problems
+    caught = handler.handlers[0]
+    guard = caught.body[0] if len(caught.body) == 1 else None
+    if caught.name != "_exc":
+        problems.append("the entry point must bind the ImportError as _exc")
+    if not (
+        isinstance(guard, ast.If)
+        and len(guard.body) == 1
+        and isinstance(guard.body[0], ast.Raise)
+        and guard.body[0].exc is None
+        and not guard.orelse
+    ):
+        problems.append("the entry point's handler must be one 'if' whose body is a bare 'raise'")
+    if ast.dump(caught) != _CANONICAL_ENTRY_HANDLER:
+        problems.append(
+            "the entry point must re-raise every ImportError except a missing binaryninja: "
+            "if __package__ and (_exc.name or \"\").partition(\".\")[0] != \"binaryninja\": raise"
+        )
     return problems

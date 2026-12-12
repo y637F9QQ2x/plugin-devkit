@@ -6,13 +6,22 @@ import os
 import random
 import shutil
 import subprocess
+import time
+import tracemalloc
 import zlib
 
 import pytest
 from devkit_helpers import FUZZ_ITERATIONS, MockRepo, git_varint, mutate_bytes, reftable_bytes, write_file
 
 from plugin_devkit.core.errors import LimitError, ParseError
-from plugin_devkit.core.gitrefs import ReftableRef, parse_git_config, parse_reftable, peel, read_refs
+from plugin_devkit.core.gitrefs import (
+    ReftableRef,
+    parse_git_config,
+    parse_reftable,
+    peel,
+    read_refs,
+    read_reftable_stack,
+)
 
 A = "a" * 40
 B = "b" * 40
@@ -142,13 +151,82 @@ def test_reftable_caps(monkeypatch):
         parse_reftable(data)
 
 
+def _deletions(count: int, grow: bool) -> bytes:
+    """``count`` deletion records that each extend the previous name by one byte, or that all reuse one name."""
+    body = bytearray(git_varint(0) + git_varint((1 << 3) | 0) + b"a" + git_varint(0))
+    for index in range(1, count):
+        prefix = index if grow else 1
+        body += git_varint(prefix) + git_varint(((1 if grow else 0) << 3) | 0) + (b"a" if grow else b"") + git_varint(0)
+    return bytes(body)
+
+
+def test_reftable_names_growing_by_prefix_compression_are_capped():
+    data = _table(_deletions(20_000, grow=True))  # about 0.1 MB that would build 200 MB of names
+    tracemalloc.start()
+    started = time.perf_counter()
+    try:
+        with pytest.raises(LimitError, match="longer than 1024 bytes"):
+            parse_reftable(data)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # A generous bound: only a quadratic (or worse) regression takes this long, even on a busy shared CI runner.
+    assert time.perf_counter() - started < 30
+    assert peak < 16 << 20
+    assert len(parse_reftable(_table(_deletions(1024, grow=True)))) == 1024  # names up to the cap are kept
+
+
+def test_reftable_record_count_is_capped(monkeypatch):
+    import plugin_devkit.core.gitrefs as gitrefs
+
+    monkeypatch.setattr(gitrefs, "MAX_REFTABLE_RECORDS", 10)
+    assert list(parse_reftable(_table(_deletions(10, grow=False)))) == ["a"]
+    with pytest.raises(LimitError, match="more than 10 ref records"):
+        parse_reftable(_table(_deletions(11, grow=False)))
+
+
+def test_reftable_stack_shares_one_record_budget(tmp_path, monkeypatch):
+    import plugin_devkit.core.gitrefs as gitrefs
+
+    tables = [_table(_deletions(6, grow=False)), _table(_deletions(6, grow=False))]
+    repo = _reftable_repo(str(tmp_path / "repo"), tables)
+    directory = os.path.join(repo.git_dir, "reftable")
+    assert read_reftable_stack(directory) == {}  # every record is a deletion
+    monkeypatch.setattr(gitrefs, "MAX_REFTABLE_RECORDS", 10)
+    for table in tables:
+        assert parse_reftable(table) == {"a": ReftableRef("deletion", "", "")}  # each table alone fits
+    with pytest.raises(LimitError, match="ref records"):
+        read_reftable_stack(directory)
+
+
+def _growing_records(rng: random.Random) -> bytes:
+    """Random records with growing, reused or impossible prefixes and inflated suffix lengths."""
+    body = bytearray()
+    length = 0
+    for _ in range(rng.randrange(1, 120)):
+        prefix = rng.choice([length, length, length + 1, rng.randrange(0, length + 2)])
+        declared = rng.choice([0, 1, 1, 7, rng.randrange(0, 1 << 12), rng.getrandbits(30)])
+        present = declared if rng.random() < 0.9 else rng.randrange(0, declared + 1)
+        value_type = rng.choice([0, 0, 1, 3, 4])
+        body += git_varint(prefix) + git_varint((declared << 3) | value_type) + b"a" * min(present, 2048) + git_varint(0)
+        if value_type == 1:
+            body += bytes(rng.choice([20, 20, 5]))
+        elif value_type == 3:
+            body += git_varint(rng.choice([4, rng.getrandbits(24)])) + b"refs"
+        length = min(prefix, length) + declared
+    return bytes(body)
+
+
 def test_fuzz_reftable_only_raises_parse_errors():
     rng = random.Random(42)
     seed = reftable_bytes(
         [[("HEAD", "symref", "refs/heads/main", ""), ("refs/heads/main", "id", A, ""), ("refs/tags/v1", "id", B, C)]]
     )
-    for _ in range(FUZZ_ITERATIONS):
-        data = mutate_bytes(rng, seed, edits=4)
+    for iteration in range(FUZZ_ITERATIONS):
+        if iteration % 3 == 2:
+            data = _table(_growing_records(rng), restarts=rng.choice([1, 1, 2]))
+        else:
+            data = mutate_bytes(rng, seed, edits=4)
         # Fix the checksum half of the time so the record parser itself is exercised.
         if rng.random() < 0.5 and len(data) > 72:
             footer = data[-68:-4]
@@ -157,6 +235,59 @@ def test_fuzz_reftable_only_raises_parse_errors():
             parse_reftable(data)
         except ParseError:
             pass
+
+
+def test_fuzz_reftable_stacks_only_raise_parse_errors(monkeypatch):
+    import plugin_devkit.core.gitrefs as gitrefs
+
+    rng = random.Random(4711)
+    directory = os.path.join("repo", ".git", "reftable")
+    seed = reftable_bytes([[("HEAD", "symref", "refs/heads/main", ""), ("refs/tags/v1", "id", B, C)]])
+    files: dict[str, bytes] = {}
+
+    def read_from_memory(path: str, limit: int) -> bytes:
+        # The stack is served from memory: 2000 stacks of files would make the run slow, not stronger.
+        data = files[os.path.basename(path)]
+        if len(data) > limit:
+            raise LimitError(f"{os.path.basename(path)} is larger than {limit} bytes")
+        return data
+
+    monkeypatch.setattr(gitrefs, "read_capped", read_from_memory)
+    for _ in range(FUZZ_ITERATIONS):
+        files.clear()
+        names = []
+        for index in range(rng.randrange(1, 4)):
+            if rng.random() < 0.5:
+                table = _table(_growing_records(rng))
+            else:
+                table = mutate_bytes(rng, seed, edits=3)
+                if rng.random() < 0.5 and len(table) > 72:
+                    table = table[:-4] + zlib.crc32(table[-68:-4]).to_bytes(4, "big")
+            name = f"0x{index + 1:012x}-0x{index + 1:012x}-{index:08x}.ref"
+            files[name] = table
+            names.append(name)
+        rng.shuffle(names)
+        files["tables.list"] = "".join(name + "\n" for name in names * rng.choice([1, 1, 2])).encode("ascii")
+        try:
+            refs = read_reftable_stack(directory)
+        except ParseError:
+            continue
+        assert all(record.kind in ("id", "symref") for record in refs.values())
+
+
+def test_fuzz_git_config_only_raises_parse_errors():
+    rng = random.Random(1717)
+    seed = (
+        b'[core]\n\tbare = false\n[remote "origin"]\n\turl = "https://example.com/x.git" ; c\n'
+        b"\ttagOpt = --no-tags\n[extensions]\n\trefStorage = reftable\n"
+    )
+    for _ in range(FUZZ_ITERATIONS):
+        data = mutate_bytes(rng, seed, edits=6) if rng.random() < 0.8 else bytes(rng.getrandbits(8) for _ in range(40))
+        try:
+            config = parse_git_config(data)
+        except ParseError:
+            continue
+        assert all(type(key) is str and type(value) is str for key, value in config.items())
 
 
 # ---------------------------------------------------------- reftable repositories
@@ -282,6 +413,10 @@ def _git(cwd: str, *args: str) -> str:
 
 
 @pytest.mark.skipif(GIT is None, reason="git is not installed")
+@pytest.mark.skipif(
+    not os.environ.get("PLUGIN_DEVKIT_REAL_BINARIES"),
+    reason="opt-in (PLUGIN_DEVKIT_REAL_BINARIES=1): drives the uncontrolled system git; the synthetic repository tests cover the parsers",
+)
 def test_against_real_git_reftable(tmp_path):
     root = str(tmp_path / "real")
     os.makedirs(root)

@@ -47,6 +47,57 @@ def test_package_sources_follow_the_rules(path):
     assert rule_violations(_rel(path), _read(path), PACKAGE) == []
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("import asyncio\n", "imports asyncio"),
+        ("import subprocess\n", "imports subprocess"),
+        ("import os\nos.remove('x')\n", "uses os.remove"),
+        ("import os\nos.unlink('x')\n", "uses os.unlink"),
+        ("import os\nos.execvp('x', [])\n", "uses os.execvp"),
+        ("import os\nos.spawnlp(0, 'x')\n", "uses os.spawnlp"),
+        ("import os\nos.posix_spawn('x', [], {})\n", "uses os.posix_spawn"),
+        ("import os\nos.forkpty()\n", "uses os.forkpty"),
+        ("import os\nrun = os.system\n", "uses os.system"),
+        ("from os import system\n", "imports os.system"),
+        ("from os import popen as p\n", "imports os.popen"),
+        ("eval('1')\n", "calls eval"),
+    ],
+)
+def test_the_rule_scanner_catches_forbidden_calls(source, expected):
+    problems = rule_violations("plugin_devkit/core/x.py", source, PACKAGE)
+    assert any(expected in problem for problem in problems), problems
+
+
+def test_the_rule_scanner_allows_safe_os_functions():
+    source = "import os\nos.path.join('a', 'b')\nos.scandir('.')\nos.fstat(0)\nos.open('x', os.O_RDONLY)\nos.extsep\n"
+    assert rule_violations("plugin_devkit/core/x.py", source, PACKAGE) == []
+
+
+def _module_level_containers(tree: ast.Module) -> list[str]:
+    found = []
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        names = [target.id for target in targets if isinstance(target, ast.Name)]
+        if names == ["__all__"]:
+            continue
+        value = node.value
+        mutable = isinstance(value, (ast.Dict, ast.List, ast.Set, ast.DictComp, ast.ListComp, ast.SetComp))
+        if isinstance(value, ast.Call) and getattr(value.func, "id", "") in ("dict", "list", "set", "bytearray"):
+            mutable = True
+        if mutable:
+            found.append(f"{', '.join(names) or '?'} (line {node.lineno})")
+    return found
+
+
+@pytest.mark.parametrize("path", CORE_FILES, ids=_rel)
+def test_core_keeps_no_module_level_mutable_containers(path):
+    # Constants are tuples, frozensets or MappingProxyType views: nothing a caller could change for everyone.
+    assert _module_level_containers(ast.parse(_read(path))) == []
+
+
 @pytest.mark.parametrize("path", CORE_FILES, ids=_rel)
 def test_core_never_imports_binaryninja(path):
     tree = ast.parse(_read(path))

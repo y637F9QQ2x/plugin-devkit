@@ -6,6 +6,7 @@ import os
 import random
 import shutil
 import subprocess
+import tracemalloc
 import zlib
 
 import pytest
@@ -17,11 +18,13 @@ from devkit_helpers import (
     copy_op,
     delta_size,
     insert_ops,
+    loose_object,
     make_delta,
     mutate_bytes,
     store_object,
     tag_body,
     write_file,
+    write_plugin,
 )
 
 from plugin_devkit.core.errors import LimitError, ParseError
@@ -29,10 +32,54 @@ from plugin_devkit.core.gitobjects import (
     ObjectStore,
     apply_delta,
     parse_commit_tree,
+    parse_tag_object,
     parse_tree,
 )
+from plugin_devkit.core.release_checker import check_release_ready
 
 GIT = shutil.which("git")
+MIB = 1 << 20
+
+
+def _peak_while(action) -> tuple[BaseException | None, int]:
+    """``(the exception action() raised, peak traced memory in bytes)``."""
+    tracemalloc.start()
+    raised: BaseException | None = None
+    try:
+        action()
+    except Exception as exc:  # the caller asserts on the exact type
+        raised = exc
+    finally:
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    return raised, peak
+
+
+def _self_referencing_bomb(builder: PackBuilder, links: int = 4, size: int = MIB) -> str:
+    """An OFS_DELTA chain of zero-filled deltas whose last base is a REF_DELTA naming the top object itself."""
+    top_body = b"the top of the chain"
+    top = loose_object("blob", top_body)[0]
+    current = builder.add_ref_delta(top, b"link 0", kind="blob", delta=bytes(size))
+    for index in range(1, links):
+        current = builder.add_ofs_delta(current, b"link %d" % index, delta=bytes(size))
+    assert builder.add_ofs_delta(current, top_body, delta=bytes(size)) == top
+    return top
+
+
+def _with_large_offset(builder: PackBuilder, index: bytes, oid: str, value: int) -> bytes:
+    """A version 2 index written with 64-bit offsets whose entry for ``oid`` is replaced by ``value``."""
+    count = len(builder.entries)
+    rows = sorted(bytes.fromhex(entry_oid) for entry_oid, _ in builder.entries)
+    large = 8 + 1024 + count * (20 + 4) + count * 4 + rows.index(bytes.fromhex(oid)) * 8
+    patched = bytearray(index)
+    patched[large : large + 8] = value.to_bytes(8, "big")
+    return bytes(patched)
+
+
+def _write_pack(git_dir: str, pack: bytes, index: bytes, name: str = "custom") -> None:
+    directory = os.path.join(git_dir, "objects", "pack")
+    write_file(os.path.join(directory, f"pack-{name}.pack"), pack)
+    write_file(os.path.join(directory, f"pack-{name}.idx"), index)
 
 
 def tree(entries: dict[str, str], mode: str = "100644") -> bytes:
@@ -287,6 +334,84 @@ def test_ofs_delta_pointing_outside_the_pack(tmp_path):
         ObjectStore(repo.git_dir).read(oid)
 
 
+def test_self_referencing_ref_delta_fails_at_once(tmp_path):
+    repo = MockRepo(str(tmp_path / "repo"))
+    builder = PackBuilder()
+    top = _self_referencing_bomb(builder)
+    builder.write(repo.git_dir)
+    raised, peak = _peak_while(lambda: ObjectStore(repo.git_dir).read(top))
+    assert isinstance(raised, ParseError) and not isinstance(raised, LimitError), raised
+    assert "its own delta base" in str(raised)
+    assert peak < 64 * MIB  # the cycle is caught before it is unrolled 64 times
+
+
+def test_long_delta_chains_hit_the_caps_with_bounded_memory(tmp_path, monkeypatch):
+    import plugin_devkit.core.gitobjects as gitobjects
+
+    repo = MockRepo(str(tmp_path / "repo"))
+    builder = PackBuilder()
+    current = builder.add("blob", b"base")
+    for index in range(66):
+        current = builder.add_ofs_delta(current, b"link %d" % index, delta=bytes(MIB))
+    builder.write(repo.git_dir)
+    raised, peak = _peak_while(lambda: ObjectStore(repo.git_dir).read(current))
+    assert isinstance(raised, LimitError) and "delta chain" in str(raised), raised
+    assert peak < 128 * MIB
+    # The inflated data one read may hold, and the total over one store, are capped as well.
+    monkeypatch.setattr(gitobjects, "MAX_INFLATED_PER_READ", 4 * MIB)
+    with pytest.raises(LimitError, match="inflates more than"):
+        ObjectStore(repo.git_dir).read(current)
+    monkeypatch.setattr(gitobjects, "MAX_INFLATED_PER_READ", 256 * MIB)
+    monkeypatch.setattr(gitobjects, "MAX_INFLATED_PER_STORE", 8 * MIB)
+    with pytest.raises(LimitError, match="repository's objects inflate"):
+        ObjectStore(repo.git_dir).read(current)
+
+
+def test_ref_delta_chains_share_the_depth_cap(tmp_path, monkeypatch):
+    import plugin_devkit.core.gitobjects as gitobjects
+
+    repo = MockRepo(str(tmp_path / "repo"))
+    builder = PackBuilder()
+    current = builder.add("blob", b"0")
+    for index in range(4):
+        current = builder.add_ref_delta(current, b"0" + str(index).encode() * 3)
+    builder.write(repo.git_dir)
+    assert ObjectStore(repo.git_dir).read(current) == builder.bodies[current]
+    monkeypatch.setattr(gitobjects, "MAX_DELTA_DEPTH", 2)
+    with pytest.raises(LimitError):
+        ObjectStore(repo.git_dir).read(current)
+
+
+def test_huge_64_bit_pack_offsets_are_parse_errors(tmp_path):
+    repo = MockRepo(str(tmp_path / "repo"))
+    builder = PackBuilder()
+    blob = builder.add("blob", b"payload " * 50)
+    pack = builder.pack_bytes()
+    index = builder.index_bytes(pack, large_offsets=True)
+    for value in (0xFFFFFFFFFFFFFFF0, 1 << 63, len(pack)):
+        _write_pack(repo.git_dir, pack, _with_large_offset(builder, index, blob, value))
+        with pytest.raises(ParseError, match="beyond the end of the pack"):
+            ObjectStore(repo.git_dir).read(blob)
+
+
+@pytest.mark.parametrize("damage", ["self-referencing delta", "huge pack offset"])
+def test_release_check_reports_broken_tag_objects(tmp_path, damage):
+    root = str(tmp_path / "r")
+    write_plugin(root)
+    repo = MockRepo(root)
+    builder = PackBuilder()
+    if damage == "self-referencing delta":
+        target = _self_referencing_bomb(builder)
+        builder.write(repo.git_dir)
+    else:
+        target = builder.add("blob", b"payload " * 50)
+        pack = builder.pack_bytes()
+        index = builder.index_bytes(pack, large_offsets=True)
+        _write_pack(repo.git_dir, pack, _with_large_offset(builder, index, target, 0xFFFFFFFFFFFFFFF0))
+    repo.lightweight_tag("v1.0.0", target)
+    assert [issue.code for issue in check_release_ready(root)] == ["release-tag-unresolved"]
+
+
 def test_alternates(tmp_path):
     shared = MockRepo(str(tmp_path / "shared"))
     blob = store_object(shared.git_dir, "blob", b"shared object")
@@ -325,12 +450,27 @@ def test_fuzz_packs_and_indexes_only_raise_parse_errors(tmp_path):
     delta = builder.add_ofs_delta(base, b"fuzz " * 41)
     pack = builder.pack_bytes()
     index = builder.index_bytes(pack)
+    large_index = builder.index_bytes(pack, large_offsets=True)
     directory = os.path.join(repo.git_dir, "objects", "pack")
-    for iteration in range(FUZZ_ITERATIONS // 4):
+    written: dict[str, bytes] = {}
+
+    def write_if_changed(name: str, data: bytes) -> None:
+        if written.get(name) != data:  # half of the files stay the same: skip rewriting them
+            write_file(os.path.join(directory, name), data)
+            written[name] = data
+
+    for iteration in range(FUZZ_ITERATIONS):
+        source_index = large_index if iteration % 4 >= 2 else index
         mutated_pack = mutate_bytes(rng, pack, edits=4) if iteration % 2 else pack
-        mutated_index = mutate_bytes(rng, index, edits=4) if not iteration % 2 else index
-        write_file(os.path.join(directory, "pack-fuzz.pack"), mutated_pack)
-        write_file(os.path.join(directory, "pack-fuzz.idx"), mutated_index)
+        if iteration % 2:
+            mutated_index = source_index
+        elif source_index is large_index and rng.random() < 0.5:
+            value = rng.choice([rng.getrandbits(64), rng.getrandbits(16), 1 << 63, (1 << 64) - 16, len(pack)])
+            mutated_index = _with_large_offset(builder, large_index, rng.choice([base, delta]), value)
+        else:
+            mutated_index = mutate_bytes(rng, source_index, edits=4)
+        write_if_changed("pack-fuzz.pack", mutated_pack)
+        write_if_changed("pack-fuzz.idx", mutated_index)
         store = ObjectStore(repo.git_dir)
         for oid in (base, delta):
             try:
@@ -338,6 +478,40 @@ def test_fuzz_packs_and_indexes_only_raise_parse_errors(tmp_path):
             except ParseError:
                 continue
             assert result is None or result == builder.bodies[oid]  # never wrong data: ids are verified
+
+
+def test_fuzz_object_parsers_only_raise_parse_errors():
+    rng = random.Random(4242)
+    tree_body = tree({"plugin.json": "a" * 40, "README.md": "b" * 40, "LICENSE": "c" * 40})
+    commit = commit_body("c" * 40, "fuzz", "d" * 40)
+    tag = tag_body("d" * 40, "1.0.0")
+    base = b"line\n" * 40
+    ops = copy_op(0, len(base)) + insert_ops(b"more\n")
+    delta = delta_size(len(base)) + delta_size(len(base) + 5) + ops
+    assert apply_delta(base, delta) == base + b"more\n"
+    for _ in range(FUZZ_ITERATIONS):
+        try:
+            for mode, name, oid in parse_tree(mutate_bytes(rng, tree_body), 20):
+                assert mode.isdigit() and name and b"/" not in name and len(oid) == 40
+        except ParseError:
+            pass
+        try:
+            assert len(parse_commit_tree(mutate_bytes(rng, commit))) in (40, 64)
+        except ParseError:
+            pass
+        try:
+            target, kind = parse_tag_object(mutate_bytes(rng, tag))
+            assert len(target) in (40, 64) and kind in ("commit", "tree", "blob", "tag")
+        except ParseError:
+            pass
+        if rng.random() < 0.5:
+            mutated = mutate_bytes(rng, delta)
+        else:  # inflated length fields
+            mutated = delta_size(rng.choice([len(base), rng.getrandbits(20)])) + delta_size(rng.getrandbits(40)) + ops
+        try:
+            assert len(apply_delta(base, mutated, limit=1 << 16)) <= 1 << 16
+        except ParseError:
+            pass
 
 
 # ------------------------------------------------------------------- real git

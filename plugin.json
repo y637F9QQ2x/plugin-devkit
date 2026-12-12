@@ -8,7 +8,7 @@
     "python3"
   ],
   "description": "Lints plugin.json and READMEs, checks releases, scaffolds tested plugins",
-  "longdescription": "",
+  "longdescription": "Helps plugin authors check a plugin before they publish it. It lints plugin.json together with LICENSE, README.md and requirements.txt the way the Extension Manager and the official release tools read them, checks a README and the release readiness of a plugin repository, and creates new plugin repositories with a test kit that runs without Binary Ninja. The same checks run from a command line, for example in CI.\n\n## Features\n\n- Lint Plugin Folder: the keys, types and length limits of plugin.json, whether license.text matches LICENSE, requirements.txt, and the images and links of the text the Extension Manager shows.\n- Check README: absolute image and link URLs, the first heading, and a usage and a license section.\n- Check Release Readiness: the entry point, the release workflow, and the plugin.json version compared with the versions released at earlier git tags (read from the repository files; no git executable is run).\n- Lint Installed Plugins: one summary row per plugin in the user plugin folder and in the Extension Manager repositories.\n- New Plugin Scaffold: a plugin repository with a pure-Python core, a fake binaryninja module and tests, and optional settings, background task, address command, requirements.txt and CI and release workflows.\n- Each check shows a Markdown report with a PASS/FAIL verdict and one row per finding; Show Rules lists every rule.\n\n## Usage\n\nUse the commands in `Plugins > Author Devkit`: Lint Plugin Folder..., Check README..., Check Release Readiness..., Re-run Last Check, Lint Installed Plugins, New Plugin Scaffold... and Show Rules. The checks run as background tasks that can be cancelled. Settings are under `Settings > Author Devkit`. The same checks run from a shell in the Author Devkit folder, for example `python -m plugin_devkit.core.cli lint PATH`; the README at <https://github.com/y637F9QQ2x/plugin-devkit> documents every command, setting and rule.\n\nThe checks follow the public documentation and behaviour of Vector35/community-plugins (generate_plugininfo.py), Vector35/plugin_actions and Vector35/sample_plugin (all MIT), with thanks to their authors; their tools remain the reference. Author Devkit is a small, independent helper and is not affiliated with or endorsed by Vector 35.",
   "license": {
     "name": "MIT",
     "text": "MIT License\n\nCopyright (c) 2026 Kazuma Matsumoto\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
@@ -18,7 +18,13 @@
     "Linux",
     "Windows"
   ],
-  "version": "1.0.0",
+  "installinstructions": {
+    "Darwin": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Linux": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Windows": "Install via the Extension Manager (Plugins > Manage Extensions)."
+  },
+  "dependencies": {},
+  "version": "1.1.0",
   "author": "Kazuma Matsumoto",
   "minimumbinaryninjaversion": 10601
 }

@@ -23,6 +23,6 @@ jobs:
       - name: Install test tools
         run: python -m pip install pytest "coverage[toml]"
       - name: Run tests
-        run: python -m coverage run -m pytest tests/
-      - name: Core coverage
+        run: python -m coverage run -m pytest tests/ -v
+      - name: Core coverage (at least 90%)
         run: python -m coverage report

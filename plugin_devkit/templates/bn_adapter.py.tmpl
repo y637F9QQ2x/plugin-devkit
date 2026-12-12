@@ -4,7 +4,7 @@ core results back to the view. Only this module and plugin.py import binaryninja
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 import binaryninja as bn
 
@@ -70,10 +70,16 @@ def get_bool_setting(key: str, default: bool) -> bool:
 
 
 @@ENDIF@@
-def collect_functions(bv: Any) -> list[FunctionInfo]:
-    """A FunctionInfo for every function, sorted by address; broken entries are skipped."""
+def collect_functions(bv: Any, cancelled: Callable[[], bool] | None = None) -> list[FunctionInfo]:
+    """A FunctionInfo for every function, sorted by address; broken entries are skipped.
+
+    ``cancelled`` is asked before each function; once it returns true, the
+    functions collected so far are returned.
+    """
     infos = []
     for function in list(bv.functions):
+        if cancelled is not None and cancelled():
+            break
         try:
             infos.append(FunctionInfo(str(function.name), int(function.start), int(function.total_bytes)))
         except (AttributeError, TypeError, ValueError):

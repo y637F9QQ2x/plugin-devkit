@@ -102,7 +102,8 @@ def test_tags():
     ],
 )
 def test_server_version(text, expected):
-    # The forms the Extension Manager server parses (Vector35/plugin_actions PARSE_RE).
+    # The forms the Extension Manager server accepts: an optional "v" and up to three numeric parts
+    # separated by "." or "-" (as Vector35/plugin_actions describes; no code of it is used here).
     assert server_version(text) == expected
 
 

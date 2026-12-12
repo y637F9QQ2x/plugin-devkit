@@ -20,6 +20,7 @@ from .core.versions import parse_core_version
 
 __all__ = [
     "LOGGER",
+    "JobCancelled",
     "as_text",
     "ask_directory",
     "ask_file",
@@ -211,10 +212,18 @@ def repository_plugin_roots() -> list[tuple[str, str]]:
     if base is None:
         return []
     repositories = os.path.join(base, "repositories")
+    found = []
     try:
-        names = sorted(entry.name for entry in os.scandir(repositories) if entry.is_dir())
+        with os.scandir(repositories) as iterator:
+            for entry in iterator:
+                try:
+                    if entry.is_dir():
+                        found.append(entry.name)
+                except OSError:  # one unreadable entry must not hide the other repositories
+                    continue
     except OSError:
         return []
+    names = sorted(found)
     roots = []
     for name in names:
         plugins = os.path.join(repositories, name, "plugins")
@@ -299,20 +308,29 @@ def load_options(strict_key: str, compare_key: str, author_key: str) -> Options:
 # ------------------------------------------------------------ background work
 
 
+class JobCancelled(Exception):
+    """The user cancelled a background task; raised by its progress callback."""
+
+
 class _Task(bn.BackgroundTaskThread):  # type: ignore[misc]
     """Runs ``job(progress)`` off the UI thread, then ``done(result)`` on it.
+
+    The task can be cancelled: ``progress`` raises :class:`JobCancelled` once the
+    user has cancelled it, which ends the job without a report.
 
     Attribute names carry a ``devkit_`` prefix so they cannot collide with the
     private attributes of Binary Ninja's own task classes.
     """
 
     def __init__(self, title: str, job: Callable[[Callable[[str], None]], Any], done: Callable[[Any], None]) -> None:
-        bn.BackgroundTaskThread.__init__(self, f"{title}...", False)
+        bn.BackgroundTaskThread.__init__(self, f"{title}...", True)
         self.devkit_title = title
         self.devkit_job = job
         self.devkit_done = done
 
     def devkit_progress(self, text: str) -> None:
+        if bool(getattr(self, "cancelled", False)):
+            raise JobCancelled()
         self.progress = f"{self.devkit_title}: {text}"
 
     def devkit_deliver(self, result: Any) -> None:
@@ -325,6 +343,8 @@ class _Task(bn.BackgroundTaskThread):  # type: ignore[misc]
         title = self.devkit_title
         try:
             result = self.devkit_job(self.devkit_progress)
+        except JobCancelled:
+            log_info(f"{title} was cancelled")
         except Exception as exc:
             log_error(f"{title} failed:\n{traceback.format_exc()}")
             message = f"{title} failed: {exc}"

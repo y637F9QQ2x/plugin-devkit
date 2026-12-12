@@ -244,6 +244,10 @@ def _git(cwd: str, *args: str) -> str:
 
 
 @pytest.mark.skipif(GIT is None, reason="git is not installed")
+@pytest.mark.skipif(
+    not os.environ.get("PLUGIN_DEVKIT_REAL_BINARIES"),
+    reason="opt-in (PLUGIN_DEVKIT_REAL_BINARIES=1): drives the uncontrolled system git; the synthetic repository tests cover the parsers",
+)
 @pytest.mark.parametrize("workflow", [None, OFFICIAL_WORKFLOW])
 def test_real_shallow_clone_of_a_released_plugin(tmp_path, workflow):
     origin = str(tmp_path / "origin")

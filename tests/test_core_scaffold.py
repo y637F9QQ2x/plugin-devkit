@@ -11,6 +11,7 @@ import sys
 import pytest
 from devkit_helpers import MockRepo, entry_point_violations, rule_violations
 
+import plugin_devkit
 from plugin_devkit.core.errors import ScaffoldError
 from plugin_devkit.core.fsutil import write_tree
 from plugin_devkit.core.linter import lint_manifest
@@ -19,6 +20,7 @@ from plugin_devkit.core.release_checker import check_release_ready
 from plugin_devkit.core.repo import lint_folder
 from plugin_devkit.core.scaffold import (
     ALL_FEATURES,
+    DEVKIT_REF,
     FEATURES,
     MIT_LICENSE,
     generate_scaffold,
@@ -56,6 +58,7 @@ BASE_FILES = {
     "README.md",
     "pyproject.toml",
     ".gitignore",
+    ".gitattributes",
 }
 
 
@@ -77,6 +80,20 @@ def test_layout_without_and_with_every_feature():
     assert list(files) == sorted(files)
 
 
+def test_repository_hygiene_files():
+    files = scaffold()
+    assert files[".gitattributes"] == "* text=auto eol=lf\n"  # LF checkouts on Windows runners too
+    assert "htmlcov/" in files[".gitignore"].split()
+    assert scaffold([])[".gitattributes"] == "* text=auto eol=lf\n"
+
+
+def test_generated_ci_pins_the_devkit_release():
+    ci = scaffold(["ci"])[".github/workflows/ci.yml"]
+    assert f"          path: .devkit\n          ref: {DEVKIT_REF}\n" in ci
+    # DEVKIT_REF is a version spot: a release that bumps the version must bump it too.
+    assert DEVKIT_REF == plugin_devkit.__version__
+
+
 def test_plugin_json_and_license():
     files = scaffold()
     manifest = json.loads(files["plugin.json"])
@@ -89,14 +106,22 @@ def test_plugin_json_and_license():
         "longdescription",
         "license",
         "platforms",
+        "installinstructions",
+        "dependencies",
         "version",
         "author",
         "minimumbinaryninjaversion",
-    ]  # installinstructions (not shown since 4.1) and dependencies (requirements.txt instead) are left out
+    ]
     assert manifest["pluginmetadataversion"] == 2 and manifest["api"] == ["python3"]
     assert manifest["platforms"] == ["Darwin", "Linux", "Windows"] and manifest["type"] == ["helper"]
+    # Not shown since Binary Ninja 4.1: only the sentence that points to the Extension Manager, which
+    # the linter does not report as obsolete. Python dependencies come from requirements.txt.
+    sentence = "Install via the Extension Manager (Plugins > Manage Extensions)."
+    assert manifest["installinstructions"] == {platform: sentence for platform in manifest["platforms"]}
+    assert manifest["dependencies"] == {}
     assert (manifest["version"], manifest["minimumbinaryninjaversion"], manifest["longdescription"]) == ("1.0.0", 10601, "")
-    assert "dependencies" not in manifest and manifest["author"] == "Jane Doe"
+    assert manifest["author"] == "Jane Doe"
+    assert lint_manifest(manifest, files["LICENSE"], files["README.md"]) == []
     assert files["LICENSE"] == MIT_LICENSE.format(year=2026, author="Jane Doe") == manifest["license"]["text"]
     assert files["LICENSE"].startswith("MIT License\n\nCopyright (c) 2026 Jane Doe\n\nPermission is hereby granted")
     assert files["tool_kit/__init__.py"] == '"""Plugin package (Binary Ninja loads it through the folder\'s top-level __init__.py)."""\n\n__version__ = "1.0.0"\n'

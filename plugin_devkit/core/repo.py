@@ -117,13 +117,15 @@ def _locate(root: str, expected: str, issues: list[Issue]) -> str | None:
 
 
 def nested_plugin_folders(root: str) -> list[str]:
-    """Names of the subfolders of ``root`` that contain a plugin.json (sorted)."""
+    """Names of the subfolders of ``root`` that contain a plugin.json (sorted).
+
+    Only the first :data:`MAX_SUBFOLDERS` subfolders in sorted order are looked
+    into, so the result does not depend on the order the filesystem lists them in.
+    """
     names = []
     try:
         with os.scandir(root) as iterator:
             for entry in iterator:
-                if len(names) >= MAX_SUBFOLDERS:
-                    break
                 try:
                     if entry.is_dir() and not entry.name.startswith("."):
                         names.append(entry.name)
@@ -131,7 +133,8 @@ def nested_plugin_folders(root: str) -> list[str]:
                     continue
     except OSError:
         return []
-    return sorted(name for name in names if find_entry(os.path.join(root, name), MANIFEST) is not None)
+    names.sort()
+    return [name for name in names[:MAX_SUBFOLDERS] if find_entry(os.path.join(root, name), MANIFEST) is not None]
 
 
 def _missing_manifest(root: str) -> Issue:

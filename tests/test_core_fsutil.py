@@ -4,12 +4,35 @@ from __future__ import annotations
 
 import os
 import random
+import threading
+from types import SimpleNamespace
 
 import pytest
 from devkit_helpers import FUZZ_ITERATIONS
 
 from plugin_devkit.core.errors import LimitError, UnsafePathError, WriteRefusedError
-from plugin_devkit.core.fsutil import MAX_TREE_FILES, find_entry, read_capped, read_prefix, split_relative_path, write_tree
+from plugin_devkit.core.fsutil import (
+    MAX_TREE_FILES,
+    find_entry,
+    open_regular,
+    read_capped,
+    read_prefix,
+    split_relative_path,
+    write_tree,
+)
+
+
+class _Listing:
+    """What os.scandir returns, with entries in a chosen order."""
+
+    def __init__(self, names: list[str]) -> None:
+        self.entries = [SimpleNamespace(name=name) for name in names]
+
+    def __enter__(self):
+        return iter(self.entries)
+
+    def __exit__(self, *exc_info) -> bool:
+        return False
 
 
 def test_read_capped_and_prefix(tmp_path):
@@ -30,6 +53,53 @@ def test_find_entry(tmp_path):
     assert find_entry(str(tmp_path), "plugin.json") == "Plugin.JSON"
     assert find_entry(str(tmp_path), "LICENSE") is None
     assert find_entry(str(tmp_path / "missing"), "x") is None
+
+
+def test_find_entry_reads_the_whole_listing(monkeypatch):
+    # More than 10,000 entries, listed in reverse order with plugin.json last (as ext4 may list them).
+    names = [f"file{index:05d}" for index in reversed(range(10_000))] + ["plugin.json"]
+    monkeypatch.setattr(os, "scandir", lambda directory: _Listing(names))
+    assert find_entry("folder", "plugin.json") == "plugin.json"
+    assert find_entry("folder", "PLUGIN.JSON") == "plugin.json"
+    assert find_entry("folder", "LICENSE") is None
+
+
+@pytest.mark.parametrize("order", [["readme.MD", "README.MD", "Readme.md"], ["Readme.md", "readme.MD", "README.MD"]])
+def test_find_entry_picks_the_sorted_first_case_variant(monkeypatch, order):
+    monkeypatch.setattr(os, "scandir", lambda directory: _Listing(order))
+    assert find_entry("folder", "README.md") == "README.MD"
+    assert find_entry("folder", "readme.MD") == "readme.MD"  # an exact match wins
+
+
+def test_only_regular_files_are_read(tmp_path):
+    with pytest.raises(OSError):
+        read_capped(str(tmp_path), 10)  # a directory
+    with pytest.raises(OSError):
+        read_prefix(str(tmp_path), 10)
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"data")
+    with open_regular(str(path)) as handle:
+        assert handle.read() == b"data"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
+def test_a_fifo_is_refused_without_blocking(tmp_path):
+    fifo = str(tmp_path / "README.md")
+    os.mkfifo(fifo)
+    outcome: list[object] = []
+
+    def read() -> None:
+        for function in (read_capped, read_prefix):
+            try:
+                function(fifo, 10)
+            except OSError as exc:
+                outcome.append(exc)
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "reading a FIFO blocked"
+    assert len(outcome) == 2
 
 
 @pytest.mark.parametrize(

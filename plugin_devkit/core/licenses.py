@@ -1,16 +1,20 @@
 """``license.name`` checks: the license family and version it names, compared with
-the LICENSE text, and whether it is an SPDX license identifier or expression."""
+the LICENSE text, and whether it has the form of an SPDX license expression.
+
+The family and version markers are a few identifying words of each license
+text (its title, version line or a characteristic clause); no license text is
+bundled. The SPDX check covers the form of an expression only (see
+:mod:`.spdx`)."""
 
 from __future__ import annotations
 
-import difflib
 import re
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Callable, Mapping
 
 from .issues import INFO, WARNING, Issue
-from .spdx import DEPRECATED_LICENSE_IDS, EXCEPTION_IDS, LICENSE_IDS
+from .spdx import is_spdx_expression
 from .values import quote
 
 __all__ = ["LicenseName", "is_spdx_expression", "license_name_issues", "parse_license_name"]
@@ -18,20 +22,10 @@ __all__ = ["LicenseName", "is_spdx_expression", "license_name_issues", "parse_li
 MAX_NAME = 256
 _NAME_CHARS = re.compile(r"[^a-z0-9.]+")
 _VERSION = re.compile(r"\s*(?:v|version)?\s*(\d{1,2}(?:\.\d{1,2})?)")
-_TOKENS = re.compile(r"\(|\)|[^\s()]+")
-_REF = re.compile(r"(?:DocumentRef-[A-Za-z0-9.\-]+:)?LicenseRef-[A-Za-z0-9.\-]+")
-_OPERATORS = frozenset({"and", "or", "with"})
-_IDS_FOLDED: Mapping[str, str] = MappingProxyType({identifier.casefold(): identifier for identifier in LICENSE_IDS})
-_EXCEPTIONS_FOLDED = frozenset(identifier.casefold() for identifier in EXCEPTION_IDS)
-_DEPRECATED_FOLDED = frozenset(identifier.casefold() for identifier in DEPRECATED_LICENSE_IDS)
 
 
 def _contains(*markers: str) -> Callable[[str], bool]:
     return lambda text: any(marker in text for marker in markers)
-
-
-def _lacks(marker: str) -> Callable[[str], bool]:
-    return lambda text: marker not in text
 
 
 @dataclass(frozen=True)
@@ -170,70 +164,28 @@ def parse_license_name(name: str) -> LicenseName | None:
     return LicenseName(family.key, family.label, version)
 
 
-def is_spdx_expression(name: str) -> bool:
-    """True for an SPDX license identifier or expression (``MIT``, ``MIT OR Apache-2.0``)."""
-    if type(name) is not str or not name.strip() or len(name) > MAX_NAME:
-        return False
-    tokens = _TOKENS.findall(name)
-    expect_exception = False
-    seen_license = False
-    for token in tokens:
-        if token in ("(", ")"):
-            continue
-        folded = token.casefold()
-        if expect_exception:
-            if folded not in _EXCEPTIONS_FOLDED:
-                return False
-            expect_exception = False
-            continue
-        if folded in _OPERATORS:
-            expect_exception = folded == "with"
-            continue
-        license_id = folded[:-1] if folded.endswith("+") else folded
-        if license_id not in _IDS_FOLDED and not _REF.fullmatch(token):
-            return False
-        seen_license = True
-    return seen_license and not expect_exception
-
-
-def _suggestion(name: str, parsed: LicenseName | None) -> str:
-    if parsed is not None:
-        family = next(item for item in _FAMILIES if item.key == parsed.family)
-        suggested = family.spdx.get(parsed.version)
-        if suggested:
-            extra = ""
-            if suggested.endswith("-only"):
-                extra = f" or {suggested[: -len('-only')]}-or-later"
-            return f"; did you mean {quote(suggested)}{extra}?"
-    if len(name) <= 64:
-        close = difflib.get_close_matches(name.casefold(), list(_IDS_FOLDED), n=1, cutoff=0.85)
-        if close:
-            return f"; did you mean {quote(_IDS_FOLDED[close[0]])}?"
-    return ""
+def _suggestion(parsed: LicenseName | None) -> str:
+    """The SPDX identifier of the license family and version a free-text name names, if known."""
+    if parsed is None:
+        return ""
+    family = next(item for item in _FAMILIES if item.key == parsed.family)
+    suggested = family.spdx.get(parsed.version)
+    if not suggested:
+        return ""
+    extra = ""
+    if suggested.endswith("-only"):
+        extra = f" or {suggested[: -len('-only')]}-or-later"
+    return f"; did you mean {quote(suggested)}{extra}?"
 
 
 def _spdx_issues(name: str, parsed: LicenseName | None) -> list[Issue]:
-    stripped = name.strip()
-    if is_spdx_expression(stripped):
-        deprecated = [
-            token for token in _TOKENS.findall(stripped) if token.casefold().rstrip("+") in _DEPRECATED_FOLDED
-        ]
-        if deprecated:
-            hint = _suggestion(stripped, parsed) if len(deprecated) == 1 else ""
-            return [
-                Issue(
-                    "license.name",
-                    f"license.name uses the deprecated SPDX identifier {quote(deprecated[0])}{hint}",
-                    INFO,
-                    "license-name-spdx-deprecated",
-                )
-            ]
+    if is_spdx_expression(name.strip()):
         return []
     return [
         Issue(
             "license.name",
-            f"license.name {quote(name)} is not an SPDX license identifier, so tools cannot recognize the "
-            f"license{_suggestion(stripped, parsed)}",
+            f"license.name {quote(name)} is not written as an SPDX license expression (such as MIT or "
+            f"MIT OR Apache-2.0), so tools cannot recognize the license{_suggestion(parsed)}",
             INFO,
             "license-name-not-spdx",
         )

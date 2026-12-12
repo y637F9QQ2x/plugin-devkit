@@ -61,7 +61,15 @@ def test_second_register_call_is_a_no_op(package_name):
 
 def test_missing_binaryninja_is_tolerated(package_name, monkeypatch):
     monkeypatch.setitem(sys.modules, "binaryninja", None)
-    _load_root(package_name)  # the ImportError is swallowed by the entry point
+    _load_root(package_name)  # the entry point tolerates only an ImportError for binaryninja itself
+    assert bn.PluginCommand.registered == []
+
+
+def test_real_import_errors_are_raised(package_name, monkeypatch):
+    # A broken import inside the plugin (here: its plugin module cannot be imported) must not be hidden.
+    monkeypatch.setitem(sys.modules, f"{package_name}.@@PKG@@.plugin", None)
+    with pytest.raises(ImportError):
+        _load_root(package_name)
     assert bn.PluginCommand.registered == []
 
 
@@ -104,6 +112,26 @@ def test_headless_summary_goes_to_the_log(package_name):
     assert bn.logged("info", "The view has no functions.")
 
 
+@@IF background@@
+def test_summary_task_can_be_cancelled(package_name, monkeypatch):
+    _load_root(package_name)
+    start = bn.BackgroundTaskThread.start
+
+    def start_cancelled(task):
+        task.cancel()  # the user cancels as soon as the task starts
+        start(task)
+
+    monkeypatch.setattr(bn.BackgroundTaskThread, "start", start_cancelled)
+    view = bn.FakeBinaryView(bytes(0x400), start=0x1000)
+    view.add_function(0x1000, name="entry", size=0x40)
+    bn.PluginCommand.find(MENU + "Summarize Functions")["action"](view)
+    (task,) = bn.BackgroundTaskThread.started
+    assert task.can_cancel is True and task.cancelled and task.finished
+    assert bn.reports == []
+    assert bn.logged("info", "Summarize Functions was cancelled")
+
+
+@@ENDIF@@
 @@IF address@@
 def test_hex_dump_command(package_name):
     _load_root(package_name)

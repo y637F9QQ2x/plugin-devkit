@@ -13,7 +13,9 @@ from @@PKG@@ import __version__
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # The keys the Extension Manager and the release action (Vector35/plugin_actions)
-# need, plus the ones they would otherwise fill in with a default.
+# need, plus the ones they would otherwise fill in with a default. installinstructions
+# (not shown since Binary Ninja 4.1) and dependencies (Python packages come from
+# requirements.txt) are kept as in the official template.
 REQUIRED = {
     "pluginmetadataversion": int,
     "name": str,
@@ -23,6 +25,8 @@ REQUIRED = {
     "longdescription": str,
     "license": dict,
     "platforms": list,
+    "installinstructions": dict,
+    "dependencies": dict,
     "version": str,
     "author": str,
     "minimumbinaryninjaversion": int,
@@ -117,7 +121,7 @@ def test_repository_files():
     for name in ("plugin.json", "LICENSE", "README.md", "__init__.py", ".gitignore", "pyproject.toml"):
         assert os.path.isfile(os.path.join(ROOT, name)), name
     ignored = set(_read(".gitignore").split())
-    assert {"__pycache__/", "*.pyc", ".pytest_cache/", "*.bndb", "dist/", "*.egg-info/"} <= ignored
+    assert {"__pycache__/", "*.pyc", ".pytest_cache/", "*.bndb", "dist/", "*.egg-info/", ".coverage", "htmlcov/"} <= ignored
     pyproject = _read("pyproject.toml")
     assert 'testpaths = ["tests"]' in pyproject
     assert 'addopts = "--import-mode=importlib -q"' in pyproject

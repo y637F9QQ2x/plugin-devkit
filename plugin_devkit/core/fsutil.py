@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
-from typing import Mapping
+import stat
+from typing import BinaryIO, Mapping
 
 from .errors import LimitError, UnsafePathError, WriteRefusedError
 
@@ -12,6 +14,7 @@ __all__ = [
     "MAX_TREE_FILES",
     "MAX_WRITE_BYTES",
     "find_entry",
+    "open_regular",
     "read_capped",
     "read_prefix",
     "split_relative_path",
@@ -22,18 +25,35 @@ MAX_TREE_FILES = 1000
 MAX_WRITE_BYTES = 16 << 20
 MAX_PATH_COMPONENTS = 32
 MAX_COMPONENT_LENGTH = 128
-MAX_LISTING = 10_000
 
 _WINDOWS_RESERVED = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(?:\..*)?", re.IGNORECASE)
 _BAD_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"|?*\\]')
 
 
+def open_regular(path: str) -> BinaryIO:
+    """Open a regular file for binary reading; ``OSError`` for anything else.
+
+    The file is opened without blocking, so a FIFO (or another special file)
+    named like a checked file is refused instead of waiting forever for a
+    writer. Non-blocking mode has no effect on reads of a regular file.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", path)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def read_capped(path: str, limit: int) -> bytes:
     """Read a whole file, raising :class:`LimitError` if it is larger than ``limit`` bytes.
 
-    ``OSError`` (missing file, permissions, a directory...) propagates.
+    ``OSError`` (missing file, permissions, a directory or another file that is
+    not a regular file...) propagates.
     """
-    with open(path, "rb") as handle:
+    with open_regular(path) as handle:
         data = handle.read(limit + 1)
     if len(data) > limit:
         raise LimitError(f"{os.path.basename(path) or path} is larger than {limit} bytes")
@@ -41,8 +61,8 @@ def read_capped(path: str, limit: int) -> bytes:
 
 
 def read_prefix(path: str, count: int) -> bytes:
-    """The first ``count`` bytes of a file (fewer if the file is shorter)."""
-    with open(path, "rb") as handle:
+    """The first ``count`` bytes of a regular file (fewer if the file is shorter)."""
+    with open_regular(path) as handle:
         return handle.read(count)
 
 
@@ -50,22 +70,22 @@ def find_entry(directory: str, name: str) -> str | None:
     """The directory entry named ``name``, matched exactly or else case-insensitively.
 
     Returns the entry's real name (so callers can warn about wrong case), or
-    ``None``. Case-insensitive matches are resolved deterministically (sorted).
+    ``None``. The whole directory is scanned, keeping only the case-insensitive
+    matches, and the first of them in sorted order wins, so the result does not
+    depend on the order in which the filesystem lists the entries.
     """
+    folded = name.casefold()
+    matches: list[str] = []
     try:
         with os.scandir(directory) as entries:
-            names = []
             for entry in entries:
-                names.append(entry.name)
-                if len(names) >= MAX_LISTING:
-                    break
+                if entry.name == name:
+                    return name
+                if entry.name.casefold() == folded:
+                    matches.append(entry.name)
     except OSError:
         return None
-    if name in names:
-        return name
-    folded = name.casefold()
-    matches = sorted(entry for entry in names if entry.casefold() == folded)
-    return matches[0] if matches else None
+    return min(matches) if matches else None
 
 
 def split_relative_path(path: str) -> tuple[str, ...]:
