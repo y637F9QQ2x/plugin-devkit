@@ -162,17 +162,27 @@ class MockRepo:
         write_file(os.path.join(self.git_dir, "packed-refs"), "\n".join(lines) + "\n")
 
     def commit_files(self, files: dict[str, str | bytes], message: str = "commit", parent: str | None = None) -> str:
-        """A commit whose tree holds ``files`` (top-level names only); the branch moves to it."""
-        entries = []
-        for name in sorted(files):
-            content = files[name]
-            data = content.encode("utf-8") if isinstance(content, str) else content
-            blob = store_object(self.git_dir, "blob", data, self.hex_length)
-            entries.append(b"100644 " + name.encode("utf-8") + b"\x00" + bytes.fromhex(blob))
-        tree = store_object(self.git_dir, "tree", b"".join(entries), self.hex_length)
+        """A commit whose tree holds ``files`` (``/`` in a name makes subfolders); the branch moves to it."""
+        tree = self._store_tree(files)
         commit = store_object(self.git_dir, "commit", commit_body(tree, message, parent), self.hex_length)
         self.set_branch("main", commit)
         return commit
+
+    def _store_tree(self, files: dict[str, str | bytes]) -> str:
+        folders: dict[str, dict[str, str | bytes]] = {}
+        entries = []
+        for name, content in files.items():
+            head, slash, rest = name.partition("/")
+            if slash:
+                folders.setdefault(head, {})[rest] = content
+                continue
+            data = content.encode("utf-8") if isinstance(content, str) else content
+            entries.append((name, b"100644", store_object(self.git_dir, "blob", data, self.hex_length)))
+        for name, inner in folders.items():
+            entries.append((name, b"40000", self._store_tree(inner)))
+        entries.sort(key=lambda entry: entry[0] + ("/" if entry[1] == b"40000" else ""))  # git's tree order
+        body = b"".join(mode + b" " + name.encode("utf-8") + b"\x00" + bytes.fromhex(oid) for name, mode, oid in entries)
+        return store_object(self.git_dir, "tree", body, self.hex_length)
 
 
 def plugin_files(root: str) -> dict[str, bytes]:

@@ -169,6 +169,20 @@ def test_write_tree_refuses_to_overwrite_and_checks_everything_first(tmp_path):
         write_tree(str(root), {"dir": "x"}, overwrite=True)
 
 
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_write_tree_refuses_a_file_where_a_parent_folder_is_needed(tmp_path, overwrite):
+    root = tmp_path / "out"
+    root.mkdir()
+    (root / ".github").write_text("not a folder")
+    files = {".gitattributes": "* text=auto eol=lf\n", ".github/workflows/ci.yml": "x", ".github/b.yml": "y"}
+    with pytest.raises(WriteRefusedError) as info:
+        write_tree(str(root), files, overwrite=overwrite)
+    assert info.value.paths == (".github",)
+    assert sorted(os.listdir(root)) == [".github"]  # nothing was written, so a retry is not blocked
+    (root / ".github").unlink()
+    assert write_tree(str(root), files) == sorted(files)
+
+
 def test_write_tree_never_clobbers_a_file_that_appears_late(tmp_path, monkeypatch):
     root = tmp_path / "out"
     real_lexists = os.path.lexists

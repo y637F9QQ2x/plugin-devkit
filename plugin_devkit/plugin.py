@@ -21,7 +21,7 @@ import binaryninja as bn
 from . import bn_adapter as adapter
 from .core.errors import DevkitError, ScaffoldError
 from .core.fsutil import find_entry, read_capped, write_tree
-from .core.issues import Issue
+from .core.issues import Issue, cap
 from .core.linter import PLUGIN_TYPES
 from .core.options import Options
 from .core.readme_checker import check_readme
@@ -240,7 +240,7 @@ def _run_readme(path: str) -> None:
     def job(progress: Callable[[str], None]) -> tuple[str, str]:
         progress("checking the README")
         text = decode_text(read_capped(path, MAX_README_BYTES)).text
-        issues = check_readme(text, field=os.path.basename(path) or "README.md")
+        issues = cap(check_readme(text, field=os.path.basename(path) or "README.md"))
         return _rendered(CHECK_README, path, issues, options)
 
     adapter.run_in_background("Checking the README", job, _show(CHECK_README))

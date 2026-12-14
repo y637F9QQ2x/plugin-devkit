@@ -62,6 +62,16 @@ def test_readme_command(tmp_path):
     assert status == 2 and err.startswith("error: ")
 
 
+def test_readme_command_caps_the_findings(tmp_path):
+    # Every other checker caps its findings; a README with thousands of relative images
+    # must not produce an unbounded report either.
+    readme = write_file(str(tmp_path / "README.md"), VALID_README + "\n![x](a.png)\n" * 2000)
+    status, out, _ = run("readme", readme, "--format", "json")
+    issues = from_json(out)
+    assert status == 1 and len(issues) == 501
+    assert issues[-1].code == "issues-truncated"
+
+
 def test_release_command(tmp_path):
     root = write_plugin(str(tmp_path / "repo"))
     repo = MockRepo(root)

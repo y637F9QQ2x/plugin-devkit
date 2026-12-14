@@ -17,13 +17,14 @@ import os
 import re
 import zlib
 from types import MappingProxyType
-from typing import BinaryIO, Mapping
+from typing import BinaryIO, Callable, Mapping
 
 from .errors import LimitError, ParseError
 from .fsutil import open_regular, read_capped, read_prefix
 
 __all__ = [
     "MAX_OBJECT_SIZE",
+    "MissingObjectError",
     "ObjectStore",
     "apply_delta",
     "decompress_object",
@@ -46,6 +47,8 @@ MAX_TREE_ENTRIES = 100_000
 MAX_INDEX_OBJECTS = 1 << 28
 MAX_LINE = 4096
 MAX_PEEL_DEPTH = 8
+MAX_PATH_DEPTH = 64  # folders in a path given to ObjectStore.file_at
+CHECK_EVERY = 1 << 16  # delta instructions applied between two calls of the cancellation check
 _CHUNK = 1 << 16
 _HEADER_PREFIX = 4096
 _HEADER_BYTES = 64
@@ -187,8 +190,18 @@ def _varint_le(data: bytes, position: int) -> tuple[int, int]:
             raise ParseError("delta size is too large")
 
 
-def apply_delta(base: bytes, delta: bytes, *, limit: int = MAX_OBJECT_SIZE) -> bytes:
-    """Apply a git delta to ``base``; :class:`ParseError` for any inconsistency."""
+class MissingObjectError(ParseError):
+    """An object the repository refers to is not in it (e.g. a partial or shallow clone)."""
+
+
+def apply_delta(
+    base: bytes, delta: bytes, *, limit: int = MAX_OBJECT_SIZE, check: Callable[[], None] | None = None
+) -> bytes:
+    """Apply a git delta to ``base``; :class:`ParseError` for any inconsistency.
+
+    ``check``, when given, is called every :data:`CHECK_EVERY` instructions; an
+    exception it raises (e.g. a cancellation) stops the work and propagates.
+    """
     source_size, position = _varint_le(delta, 0)
     target_size, position = _varint_le(delta, position)
     if source_size != len(base):
@@ -197,7 +210,13 @@ def apply_delta(base: bytes, delta: bytes, *, limit: int = MAX_OBJECT_SIZE) -> b
         raise LimitError(f"object is larger than {limit} bytes")
     output = bytearray()
     length = len(delta)
+    countdown = CHECK_EVERY
     while position < length:
+        if check is not None:
+            countdown -= 1
+            if not countdown:
+                countdown = CHECK_EVERY
+                check()
         opcode = delta[position]
         position += 1
         if opcode & 0x80:
@@ -397,10 +416,13 @@ class _Pack:
 class ObjectStore:
     """The objects of one repository: its ``objects`` directory and its alternates."""
 
-    def __init__(self, common_dir: str, hash_length: int = 20) -> None:
+    def __init__(self, common_dir: str, hash_length: int = 20, *, check: Callable[[], None] | None = None) -> None:
+        """``check``, when given, is called during long pack reads (once per delta link and every
+        :data:`CHECK_EVERY` delta instructions); an exception it raises stops the read and propagates."""
         if hash_length not in (20, 32):
             raise ValueError("hash_length must be 20 (SHA-1) or 32 (SHA-256)")
         self.hash_length = hash_length
+        self._check = check
         self.directories = self._directories(os.path.join(common_dir, "objects"))
         self._packs: list[_Pack] | None = None
         self._inflated = 0  # pack data inflated by every read of this store (MAX_INFLATED_PER_STORE)
@@ -503,6 +525,8 @@ class ObjectStore:
                     result_kind, result = _PACK_TYPES[kind], data
                     break
                 chain.append(data)
+                if self._check is not None:
+                    self._check()
                 if isinstance(base, int):
                     current = base
                     continue
@@ -513,7 +537,7 @@ class ObjectStore:
                 result_kind, result = found
                 break
         for delta in reversed(chain):
-            result = apply_delta(result, delta, limit=limit)
+            result = apply_delta(result, delta, limit=limit, check=self._check)
         return result_kind, result
 
     def _read(
@@ -582,26 +606,51 @@ class ObjectStore:
         raise LimitError("tags nest too deeply")
 
     def file_at(self, commit: str, name: str, *, limit: int = MAX_OBJECT_SIZE) -> bytes | None:
-        """The contents of the top-level file ``name`` in ``commit`` (``None`` if absent).
+        """The contents of the file ``name`` in ``commit`` (``None`` if absent).
 
-        Raises :class:`ParseError` when the commit or its tree is missing or corrupt.
+        ``name`` is a path relative to the top of the repository; ``/`` separates
+        folders (``"plugin.json"``, ``"sub/plugin.json"``). Raises
+        :class:`MissingObjectError` when the commit, a tree on the way or the
+        file's blob is not in the repository, and :class:`ParseError` when one is corrupt.
         """
+        parts = name.split("/")
+        if len(parts) > MAX_PATH_DEPTH or any(part in ("", ".", "..") for part in parts):
+            raise ParseError(f"invalid path {name[:200]!r}")
         found = self.read(commit)
         if found is None:
-            raise ParseError(f"commit {commit[:12]} is missing")
+            raise MissingObjectError(f"commit {commit[:12]} is missing")
         if found[0] != "commit":
             raise ParseError(f"object {commit[:12]} is a {found[0]}, not a commit")
         tree_id = parse_commit_tree(found[1])
         tree = self.read(tree_id)
-        if tree is None or tree[0] != "tree":
-            raise ParseError(f"tree {tree_id[:12]} of commit {commit[:12]} is missing")
-        wanted = name.encode("utf-8")
-        for mode, entry, entry_id in parse_tree(tree[1], self.hash_length):
-            if entry == wanted:
+        if tree is None:
+            raise MissingObjectError(f"tree {tree_id[:12]} of commit {commit[:12]} is missing")
+        if tree[0] != "tree":
+            raise ParseError(f"tree {tree_id[:12]} of commit {commit[:12]} is a {tree[0]}, not a tree")
+        for index, part in enumerate(parts):
+            wanted = part.encode("utf-8")
+            last = index == len(parts) - 1
+            for mode, entry, entry_id in parse_tree(tree[1], self.hash_length):
+                if entry != wanted:
+                    continue
+                if not last:
+                    if mode not in ("40000", "040000"):
+                        return None
+                    subtree = self.read(entry_id)
+                    if subtree is None:
+                        raise MissingObjectError(f"tree {entry_id[:12]} ({'/'.join(parts[: index + 1])}) is missing")
+                    if subtree[0] != "tree":
+                        raise ParseError(f"tree {entry_id[:12]} ({'/'.join(parts[: index + 1])}) is a {subtree[0]}")
+                    tree = subtree
+                    break
                 if not mode.startswith("100"):
                     return None
                 blob = self.read(entry_id, limit=limit)
-                if blob is None or blob[0] != "blob":
-                    raise ParseError(f"blob {entry_id[:12]} ({name}) is missing")
+                if blob is None:
+                    raise MissingObjectError(f"blob {entry_id[:12]} ({name}) is missing")
+                if blob[0] != "blob":
+                    raise ParseError(f"blob {entry_id[:12]} ({name}) is a {blob[0]}, not a blob")
                 return blob[1]
-        return None
+            else:
+                return None
+        return None  # pragma: no cover - the loop returns on the last part

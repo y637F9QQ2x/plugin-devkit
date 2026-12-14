@@ -161,6 +161,17 @@ def write_tree(root: str, files: Mapping[str, str], *, overwrite: bool = False) 
     if existing and not overwrite:
         raise WriteRefusedError(existing)
     blocked = [relative for relative, target, _ in planned if os.path.isdir(target)]
+    # A file (not a folder) where a parent folder must be created would only fail at
+    # makedirs() after earlier files were written, so refuse it here instead.
+    for relative, _, _ in planned:
+        parts = split_relative_path(relative)
+        for depth in range(1, len(parts)):
+            ancestor = os.path.join(real_root, *parts[:depth])
+            if os.path.lexists(ancestor) and not os.path.isdir(ancestor):
+                name = "/".join(parts[:depth])
+                if name not in blocked:
+                    blocked.append(name)
+                break
     if blocked:
         raise WriteRefusedError(blocked)
     written = []

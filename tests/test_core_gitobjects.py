@@ -29,6 +29,8 @@ from devkit_helpers import (
 
 from plugin_devkit.core.errors import LimitError, ParseError
 from plugin_devkit.core.gitobjects import (
+    CHECK_EVERY,
+    MissingObjectError,
     ObjectStore,
     apply_delta,
     parse_commit_tree,
@@ -195,6 +197,115 @@ def test_file_at_rejects_broken_trees(tmp_path):
     directory = store_object(repo.git_dir, "tree", tree({"plugin.json": "e" * 40}, "40000"))
     commit = store_object(repo.git_dir, "commit", commit_body(directory))
     assert store.file_at(commit, "plugin.json") is None  # a folder named plugin.json is not the file
+
+
+def test_file_at_follows_subfolders(tmp_path):
+    # A plugin in a subfolder of its repository: its files are read there in every tag.
+    repo = MockRepo(str(tmp_path / "repo"))
+    files = {"sub/deeper/plugin.json": "{}", "sub/README.md": "# S\n", "top.txt": "t"}
+    commit = repo.commit_files(files, "c", repo.second)
+    store = ObjectStore(repo.git_dir)
+    assert store.file_at(commit, "sub/deeper/plugin.json") == b"{}"
+    assert store.file_at(commit, "sub/README.md") == b"# S\n"
+    assert store.file_at(commit, "sub/missing.json") is None
+    assert store.file_at(commit, "nope/plugin.json") is None
+    assert store.file_at(commit, "top.txt/plugin.json") is None  # a file is not a folder
+    assert store.file_at(commit, "sub") is None  # a folder is not a file
+    for bad in ("", "sub//x", "../x", "./x", "sub/", "/".join(["a"] * 65)):
+        with pytest.raises(ParseError, match="invalid path"):
+            store.file_at(commit, bad)
+
+
+def test_file_at_tells_missing_objects_from_corrupt_ones(tmp_path):
+    # A partial clone (git clone --filter=blob:none) lacks blobs; that is not "no such file".
+    repo = MockRepo(str(tmp_path / "repo"))
+    store = ObjectStore(repo.git_dir)
+    blob = store_object(repo.git_dir, "blob", b"x")
+    folder = store_object(repo.git_dir, "tree", tree({"a": blob}))
+
+    def commit_of(entries: dict[str, str], mode: str = "100644") -> str:
+        return store_object(repo.git_dir, "commit", commit_body(store_object(repo.git_dir, "tree", tree(entries, mode))))
+
+    missing = [
+        ("d" * 40, "plugin.json", "commit"),
+        (store_object(repo.git_dir, "commit", commit_body("e" * 40)), "plugin.json", "tree"),
+        (commit_of({"plugin.json": "e" * 40}), "plugin.json", "blob"),
+        (commit_of({"sub": "e" * 40}, "40000"), "sub/plugin.json", "sub"),
+    ]
+    for commit, path, message in missing:
+        with pytest.raises(MissingObjectError, match=message):
+            store.file_at(commit, path)
+    corrupt = [
+        (store_object(repo.git_dir, "commit", commit_body(blob)), "plugin.json", "not a tree"),
+        (commit_of({"plugin.json": folder}), "plugin.json", "not a blob"),
+        (commit_of({"sub": blob}, "40000"), "sub/plugin.json", "is a blob"),
+    ]
+    for commit, path, message in corrupt:
+        with pytest.raises(ParseError, match=message) as info:
+            store.file_at(commit, path)
+        assert not isinstance(info.value, MissingObjectError)
+
+
+class _Stop(Exception):
+    """Stands in for the plugin's JobCancelled."""
+
+
+def _stop() -> None:
+    raise _Stop()
+
+
+def test_apply_delta_polls_its_check_during_long_deltas():
+    # Millions of 1-byte copy instructions take seconds; the cancellation check must run meanwhile.
+    count = CHECK_EVERY * 2 + 5
+    delta = delta_size(1) + delta_size(count) + b"\x91\x00\x01" * count
+    calls: list[int] = []
+    assert apply_delta(b"x", delta, check=lambda: calls.append(1)) == b"x" * count
+    assert len(calls) == 2
+    with pytest.raises(_Stop):
+        apply_delta(b"x", delta, check=_stop)
+    assert apply_delta(b"x", delta) == b"x" * count  # no check: unchanged
+
+
+def test_object_store_check_runs_per_delta_link_and_can_stop_a_read(tmp_path):
+    repo = MockRepo(str(tmp_path / "repo"))
+    builder = PackBuilder()
+    text = b"line\n" * 200
+    base = builder.add("blob", text)
+    first = builder.add_ofs_delta(base, text + b"one\n")
+    second = builder.add_ofs_delta(first, text + b"two\n")
+    builder.write(repo.git_dir)
+    calls: list[int] = []
+    store = ObjectStore(repo.git_dir, check=lambda: calls.append(1))
+    assert store.read(base) == ("blob", text) and calls == []  # no delta, no call
+    assert store.read(second) == ("blob", text + b"two\n") and len(calls) == 2
+    with pytest.raises(_Stop):
+        ObjectStore(repo.git_dir, check=_stop).read(second)
+
+
+def test_release_check_can_be_stopped_inside_a_long_packed_read(tmp_path):
+    root = str(tmp_path / "r")
+    write_plugin(root, workflow=None)
+    repo = MockRepo(root)
+    builder = PackBuilder()
+    with open(os.path.join(root, "plugin.json"), "rb") as handle:
+        manifest = handle.read()
+    base = builder.add("blob", manifest + b" ")
+    blob = builder.add_ofs_delta(base, manifest)
+    commit = builder.add("commit", commit_body(builder.add("tree", tree({"plugin.json": blob})), "release", repo.second))
+    builder.write(repo.git_dir)
+    repo.lightweight_tag("release-1", commit)
+    texts: list[str] = []
+    check_release_ready(root, progress=texts.append)
+    assert texts.count("tag release-1") >= 2  # once for the tag, again while the delta is applied
+
+    def stop_after_the_tag(text: str) -> None:
+        texts.append(text)
+        if texts.count(text) > 1:
+            raise _Stop()
+
+    texts.clear()
+    with pytest.raises(_Stop):
+        check_release_ready(root, progress=stop_after_the_tag)
 
 
 def test_oversized_and_unreadable_loose_objects(tmp_path):

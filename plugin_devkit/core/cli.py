@@ -28,7 +28,7 @@ from typing import Mapping, Sequence, TextIO
 from .. import __version__
 from .errors import DevkitError, ParseError
 from .fsutil import read_capped, write_tree
-from .issues import Issue, failed, to_json
+from .issues import Issue, cap, failed, to_json
 from .linter import PLUGIN_TYPES
 from .readme_checker import check_readme
 from .release_checker import check_release_ready
@@ -167,7 +167,7 @@ def _base(path: str) -> str:
 
 def _readme(path: str) -> list[Issue]:
     data = read_capped(path, MAX_README_BYTES)
-    return check_readme(decode_text(data).text, field=os.path.basename(path) or "README.md")
+    return cap(check_readme(decode_text(data).text, field=os.path.basename(path) or "README.md"))
 
 
 def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:

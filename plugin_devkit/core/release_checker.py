@@ -28,8 +28,8 @@ from typing import Callable
 
 from .errors import ParseError
 from .fsutil import find_entry, read_capped
-from .gitobjects import ObjectStore
-from .gitrefs import GitRefs, read_refs
+from .gitobjects import MissingObjectError, ObjectStore
+from .gitrefs import GitRefs, find_work_tree, read_refs
 from .issues import ERROR, INFO, WARNING, Issue, cap, dedupe
 from .jsonsafe import MAX_MANIFEST_BYTES, loads
 from .linter import LICENSE, MANIFEST, README, displayed_text
@@ -116,8 +116,12 @@ def _workflow_lines(text: str) -> list[str]:
     return lines
 
 
-def scan_workflows(root: str) -> tuple[Workflow, list[Issue]]:
-    """Find the release workflow among ``.github/workflows/*.yml|*.yaml`` (read line by line)."""
+def scan_workflows(root: str, *, manifest: str = MANIFEST) -> tuple[Workflow, list[Issue]]:
+    """Find the release workflow among ``.github/workflows/*.yml|*.yaml`` (read line by line).
+
+    ``root`` is the top of the repository; ``manifest`` is the path of the checked
+    plugin.json relative to it (``sub/plugin.json`` for a plugin in a subfolder).
+    """
     directory = os.path.join(root, ".github", "workflows")
     issues: list[Issue] = []
     try:
@@ -167,12 +171,12 @@ def scan_workflows(root: str) -> tuple[Workflow, list[Issue]]:
                 "release-no-workflow",
             )
         )
-    elif found.kind == "official" and found.manifest_path and found.manifest_path.strip("./") != MANIFEST:
+    elif found.kind == "official" and found.manifest_path and found.manifest_path.strip("./") != manifest:
+        read = "plugin.json at the repository root" if manifest == MANIFEST else quote(manifest)
         issues.append(
             Issue(
                 found.file,
-                f"the release workflow releases {quote(found.manifest_path)}, but this check read plugin.json at "
-                "the repository root",
+                f"the release workflow releases {quote(found.manifest_path)}, but this check read {read}",
                 INFO,
                 "release-workflow-manifest-path",
             )
@@ -180,13 +184,18 @@ def scan_workflows(root: str) -> tuple[Workflow, list[Issue]]:
     return found, issues
 
 
-def _manifest_version(store: ObjectStore, commit: str) -> str | None:
-    """The plugin.json version string at ``commit`` (``None`` if absent or unreadable)."""
+def _manifest_version(store: ObjectStore, commit: str, path: str = MANIFEST) -> str | None:
+    """The plugin.json version string at ``commit`` (``None`` if absent or unreadable).
+
+    Raises :class:`MissingObjectError` when the repository lacks the objects to tell.
+    """
     try:
-        data = store.file_at(commit, MANIFEST, limit=MAX_MANIFEST_BYTES)
+        data = store.file_at(commit, path, limit=MAX_MANIFEST_BYTES)
         if data is None:
             return None
         manifest = loads(data).value
+    except MissingObjectError:
+        raise
     except ParseError:
         return None
     version = manifest.get("version") if type(manifest) is dict else None
@@ -230,8 +239,19 @@ def _scanned_tags(refs: GitRefs, issues: list[Issue]) -> list[tuple[str, str]]:
 
 
 def _releases(
-    refs: GitRefs, store: ObjectStore, issues: list[Issue], progress: Callable[[str], None] | None = None
+    refs: GitRefs,
+    store: ObjectStore,
+    issues: list[Issue],
+    missing: list[tuple[str, str]],
+    progress: Callable[[str], None] | None = None,
+    path: str = MANIFEST,
 ) -> list[_Release]:
+    """The releases the tags make.
+
+    Tags whose plugin.json cannot be read for lack of objects go to ``missing`` as
+    (tag name, reason); the caller reports them in one issue, so that a partial clone
+    with many tags cannot fill the issue cap and push real errors out of the report.
+    """
     releases = []
     for name, target in _scanned_tags(refs, issues):
         if progress is not None:
@@ -244,7 +264,11 @@ def _releases(
             except ParseError as exc:
                 issues.append(Issue("git", f"tag {quote(name)} cannot be resolved: {exc}", WARNING, "release-tag-unresolved"))
                 unresolved = True
-        raw = _manifest_version(store, commit) if commit is not None else None
+        try:
+            raw = _manifest_version(store, commit, path) if commit is not None else None
+        except MissingObjectError as exc:
+            raw = None
+            missing.append((name, str(exc)))
         version = server_version(raw) if raw is not None else None
         if version is not None:
             named = tag_version(name)
@@ -284,6 +308,27 @@ def _full_path(path: str) -> str:
     return quote(path, len(path))
 
 
+def _work_tree(root: str) -> tuple[str, str]:
+    """The top of the git repository holding ``root`` and the path of ``root`` inside it.
+
+    The path is '' when ``root`` is the top (or not in a readable repository, which
+    the tag check reports), else like ``sub/plugin`` (``/``-separated): the files of
+    a plugin in a subfolder are read there in every tag.
+    """
+    try:
+        top = find_work_tree(root)
+    except (ParseError, OSError):
+        top = None
+    if top is None:
+        return root, ""
+    relative = os.path.relpath(os.path.abspath(root), top)
+    if relative == ".":
+        return top, ""
+    if relative.startswith(".."):  # pragma: no cover - top is root or one of its parents
+        return root, ""
+    return top, relative.replace(os.sep, "/")
+
+
 def _tags_incomplete(refs: GitRefs) -> str:
     """Why this clone may lack tags of the repository it came from ('' if there is no reason)."""
     if refs.shallow:
@@ -300,11 +345,11 @@ def _next_version(version: tuple[int, int, int] | None) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
-def _readme_changed(store: ObjectStore, release: _Release, readme: str | None) -> list[Issue]:
+def _readme_changed(store: ObjectStore, release: _Release, readme: str | None, path: str = README) -> list[Issue]:
     if release.commit is None or not release.from_manifest or readme is None:
         return []
     try:
-        tagged = store.file_at(release.commit, README, limit=MAX_README_BYTES)
+        tagged = store.file_at(release.commit, path, limit=MAX_README_BYTES)
     except ParseError:
         return []
     if tagged is not None and normalize_newlines(decode_text(tagged).text) == normalize_newlines(readme):
@@ -379,7 +424,9 @@ def _check_tag(
     workflow: Workflow,
     readme: str | None,
     progress: Callable[[str], None] | None = None,
+    prefix: str = "",
 ) -> list[Issue]:
+    """``prefix`` is the checked folder's path inside its repository ('' at the top)."""
     try:
         refs = read_refs(root)
     except (ParseError, OSError) as exc:
@@ -414,8 +461,39 @@ def _check_tag(
             )
         )
         return issues
-    store = ObjectStore(refs.common_dir, _hash_length(refs))
-    releases = _releases(refs, store, issues, progress)
+    manifest_path = f"{prefix}/{MANIFEST}" if prefix else MANIFEST
+    report: Callable[[str], None] | None = None
+    poll: Callable[[], None] | None = None
+    if progress is not None:
+        shown = ["reading git objects"]
+        call = progress
+
+        def report(text: str) -> None:
+            shown[0] = text
+            call(text)
+
+        def poll() -> None:  # long reads of packed objects call this, so the check can be cancelled
+            call(shown[0])
+
+    store = ObjectStore(refs.common_dir, _hash_length(refs), check=poll)
+    missing: list[tuple[str, str]] = []
+    releases = _releases(refs, store, issues, missing, report, manifest_path)
+    if missing:
+        first_name, reason = missing[0]
+        which = (
+            f"tag {quote(first_name)}"
+            if len(missing) == 1
+            else f"{len(missing)} tags (the first: tag {quote(first_name)})"
+        )
+        issues.append(
+            Issue(
+                "git",
+                f"{manifest_path} of {which} cannot be read because objects are missing from the repository "
+                f"(a partial or shallow clone?): {reason}",
+                INFO,
+                "release-tag-unverified",
+            )
+        )
     newer = [release for release in releases if release.version is not None and release.version > current]
     if newer:
         top = max(newer, key=lambda release: (release.version or (0, 0, 0), release.tag))
@@ -437,6 +515,11 @@ def _check_tag(
     matching = [release for release in releases if release.version == current]
     incomplete = _tags_incomplete(refs)
     tag = tag_candidates(version)[0]
+    first = (
+        f"run the release workflow with version {version}"
+        if workflow.kind == "official"
+        else f"release it with: git tag {tag} && git push origin {tag}, then publish a GitHub release from the tag"
+    )
     if matching:
         by_name = {name: index for index, name in enumerate(tag_candidates(version))}
         matching.sort(key=lambda release: (release.commit != refs.head, by_name.get(release.tag, 9), release.tag))
@@ -446,12 +529,19 @@ def _check_tag(
         issues.extend(compared)
     elif newer:
         pass  # release-version-behind-tag says which version to release; this one cannot be released
-    elif incomplete:
-        first = (
-            f"run the release workflow with version {version}"
-            if workflow.kind == "official"
-            else f"release it with: git tag {tag} && git push origin {tag}, then publish a GitHub release from the tag"
+    elif missing and not incomplete:
+        issues.append(
+            Issue(
+                "git",
+                f"{manifest_path} of tag {quote(missing[0][0])} cannot be read because objects are missing from this "
+                f"clone (a partial clone?), so whether version {quote(version)} was already released cannot be "
+                f"checked; check again in a complete clone (locally: git fetch --refetch). If version {version} has "
+                f"never been released, {first}",
+                INFO,
+                "release-tags-incomplete",
+            )
         )
+    elif incomplete:
         fetch = "git fetch --tags --unshallow" if refs.shallow else "git fetch --tags"
         issues.append(
             Issue(
@@ -491,7 +581,8 @@ def _check_tag(
     released = [release for release in releases if release.from_manifest and release.version is not None]
     if released:
         latest_release = max(released, key=lambda release: (release.version or (0, 0, 0), release.tag))
-        issues.extend(_readme_changed(store, latest_release, readme))
+        readme_path = f"{prefix}/{README}" if prefix else README
+        issues.extend(_readme_changed(store, latest_release, readme, readme_path))
     return issues
 
 
@@ -502,8 +593,10 @@ def check_release_ready(
 
     README.md is checked as the Extension Manager uses it: when longdescription
     is displayed instead, its images and links are not checked. ``progress``, when
-    given, is called once per git tag read (``"tag <name>"``); an exception it
-    raises stops the check and propagates.
+    given, is called once per git tag read (``"tag <name>"``) and again with the
+    same text during long reads of packed objects; an exception it raises stops
+    the check and propagates. For a plugin in a subfolder of its repository, its
+    files are read in that subfolder of every tag, and workflows at the top.
     """
     try:
         root = os.fspath(repo_path)
@@ -525,8 +618,11 @@ def check_release_ready(
     else:
         issues.extend(check_readme(files.readme_text, displayed=shown))
     issues.extend(_check_entry_point(root))
-    workflow, workflow_issues = scan_workflows(root)
+    top, prefix = _work_tree(root)
+    # GitHub runs only the workflows at the top of the repository.
+    workflow, workflow_issues = scan_workflows(top, manifest=f"{prefix}/{MANIFEST}" if prefix else MANIFEST)
     issues.extend(workflow_issues)
     # The README of the latest release matters only while the Extension Manager shows README.md.
-    issues.extend(_check_tag(root, files.manifest, workflow, files.readme_text if shown else None, progress))
+    readme = files.readme_text if shown else None
+    issues.extend(_check_tag(root, files.manifest, workflow, readme, progress, prefix))
     return cap(dedupe(issues))

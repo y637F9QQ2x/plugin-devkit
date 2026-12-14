@@ -280,6 +280,18 @@ def test_name_suggestions(name, package, folder):
     assert suggest_folder_name(name) == folder
 
 
+@pytest.mark.parametrize("name", ["Aux", "Con", "Nul", "PRN", "Com1", "Lpt9"])
+def test_windows_device_names_are_not_package_names(tmp_path, name):
+    # write_tree refuses '<pkg>/__init__.py' for these, so the form must refuse them first.
+    package = name.lower()
+    assert "reserved Windows device name" in package_name_problems(package)[0]
+    with pytest.raises(ScaffoldError):
+        generate_scaffold(name, package, "A", [])
+    suggested = suggest_package_name(name)
+    assert suggested == package + "_bn" and package_name_problems(suggested) == []
+    assert f"{suggested}/__init__.py" in write_tree(str(tmp_path), generate_scaffold(name, suggested, "A", []))
+
+
 def test_validators_accept_good_values():
     assert plugin_name_problems("Tool Kit") == []
     assert package_name_problems("tool_kit2") == []

@@ -141,6 +141,14 @@ def test_check_readme(tmp_path, registered):
     assert len(bn.reports) == 1
 
 
+def test_check_readme_caps_the_findings(tmp_path, registered):
+    readme = write_file(str(tmp_path / "README.md"), VALID_README + "\n![x](a.png)\n" * 2000)
+    bn.queue_answers("get_open_filename_input", readme)
+    run("Check README...")
+    contents = last_report()["contents"]
+    assert "`issues-truncated`" in contents and contents.count("`image-relative`") <= 500
+
+
 def test_check_release_readiness(tmp_path, registered):
     root = write_plugin(str(tmp_path / "repo"))
     repo = MockRepo(root)

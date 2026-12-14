@@ -346,11 +346,13 @@ heading containing *license*, *licence*, *licensing* or *copyright*.
   inside HTML blocks is scanned as well.
 - Git data is read from the repository files; no git executable is run. Supported: loose and
   packed refs, the reftable ref format, worktrees (`gitdir:` files), loose objects, pack files
-  (with deltas) and alternates, SHA-1 and SHA-256 repositories. Only top-level `plugin.json` and
-  `README.md` files are read at tags; with a `plugin-json` input pointing elsewhere, the report
-  says so. Only the tags in the clone are seen: in a shallow clone, a clone whose remote is set to
-  fetch no tags, or a clone with a remote but no tags at all, a version without a tag is reported
-  as `release-tags-incomplete` (info) rather than as unreleased.
+  (with deltas) and alternates, SHA-1 and SHA-256 repositories. `plugin.json` and `README.md` are
+  read at tags from the checked folder's place in the repository (for a plugin in a subfolder,
+  that subfolder), and workflows from the top of the repository; with a `plugin-json` input
+  pointing elsewhere, the report says so. Only the tags in the clone are seen: in a shallow clone,
+  a clone whose remote is set to fetch no tags, a clone with a remote but no tags at all, or a
+  partial clone that lacks a tagged `plugin.json`, a version without a tag is reported as
+  `release-tags-incomplete` (info) rather than as unreleased.
 - The release check recognizes workflows that use `Vector35/plugin_actions`, `gh release create`
   or a common release action; it does not run them.
 - `license-name-mismatch` knows the MIT, Apache, GPL, LGPL, AGPL, BSD, ISC, MPL and Unlicense

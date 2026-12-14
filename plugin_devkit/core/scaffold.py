@@ -35,7 +35,7 @@ from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
 from .errors import ParseError, ScaffoldError
-from .fsutil import read_capped
+from .fsutil import _WINDOWS_RESERVED, read_capped
 from .issues import ERROR, WARNING
 from .jsonsafe import dumps
 from .linter import EXTENSION_MANAGER_INSTRUCTION, PLUGIN_TYPES, name_problems
@@ -81,7 +81,7 @@ ALL_FEATURES: tuple[str, ...] = tuple(FEATURES)
 
 DEFAULT_DESCRIPTION = "Summarize the functions of a binary view"
 DEFAULT_VERSION = "1.0.0"
-DEVKIT_REF = "1.1.0"
+DEVKIT_REF = "1.1.1"
 """The Author Devkit release tag the generated CI checks out, so a generated plugin's CI does not run
 whatever is on the devkit's main branch. It is a version spot: bump it with plugin.json and
 ``plugin_devkit.__version__``."""
@@ -253,6 +253,8 @@ def package_name_problems(package: Any) -> list[str]:
         return [f"the package name {package!r} would shadow the standard library module of that name"]
     if package in RESERVED_PACKAGES:
         return [f"the package name {package!r} is reserved"]
+    if _WINDOWS_RESERVED.fullmatch(package):
+        return [f"the package name {package!r} is a reserved Windows device name"]
     return []
 
 

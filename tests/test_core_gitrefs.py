@@ -16,6 +16,7 @@ from plugin_devkit.core.gitrefs import (
     check_ref_name,
     decompress_object,
     find_git_dir,
+    find_work_tree,
     is_object_id,
     object_id,
     parse_gitdir_file,
@@ -181,6 +182,20 @@ def test_object_parsing():
 
 def test_no_repository(tmp_path):
     assert find_git_dir(str(tmp_path)) is None or not str(find_git_dir(str(tmp_path))).startswith(str(tmp_path))
+
+
+def test_find_work_tree_names_the_folder_that_holds_git(tmp_path):
+    repo = MockRepo(str(tmp_path / "repo"))
+    sub = tmp_path / "repo" / "sub" / "deeper"
+    sub.mkdir(parents=True)
+    assert find_work_tree(str(sub)) == repo.root and find_git_dir(str(sub)) == repo.git_dir
+    assert find_work_tree(repo.root) == repo.root
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    write_file(str(linked / ".git"), "gitdir: ../repo/.git\n")  # a linked worktree or submodule
+    assert find_work_tree(str(linked)) == str(linked) and find_git_dir(str(linked)) == repo.git_dir
+    outside = find_work_tree(str(tmp_path))
+    assert outside is None or not outside.startswith(str(tmp_path))
 
 
 def test_loose_refs_and_tags(tmp_path):

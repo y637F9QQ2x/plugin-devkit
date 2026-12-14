@@ -13,7 +13,16 @@ import subprocess
 import sys
 
 import pytest
-from devkit_helpers import OFFICIAL_WORKFLOW, VALID_README, MockRepo, plugin_files, valid_manifest, write_file, write_plugin
+from devkit_helpers import (
+    OFFICIAL_WORKFLOW,
+    VALID_README,
+    MockRepo,
+    loose_object,
+    plugin_files,
+    valid_manifest,
+    write_file,
+    write_plugin,
+)
 
 import plugin_devkit.core.release_checker as release_checker
 from plugin_devkit.core.cli import main
@@ -357,3 +366,117 @@ def test_the_readme_ci_job_runs_outside_the_devkit_folder(tmp_path):
     environment["PYTHONPATH"] = ".devkit"
     with_path = subprocess.run(command, cwd=plugin, env=environment, capture_output=True, text=True, timeout=120)
     assert with_path.returncode == 0, with_path.stderr
+
+
+# ------------------------------------------------- plugins in a subfolder of their repository
+
+
+def subfolder_plugin(top: str, tag: str = "1.0.0", *, workflow: str | None = None) -> tuple[MockRepo, str, str]:
+    """A repository ``top`` whose plugin lives in ``top/sub``: one tagged release, then a newer HEAD commit."""
+    sub = os.path.join(top, "sub")
+    write_plugin(sub, workflow=None)
+    if workflow is not None:
+        write_file(os.path.join(top, ".github", "workflows", "release.yml"), workflow)
+    repo = MockRepo(top)
+    files = {f"sub/{name}": data for name, data in plugin_files(sub).items()}
+    released = repo.commit_files(files, "release", repo.second)
+    repo.lightweight_tag(tag, released)
+    write_file(os.path.join(sub, "notes.txt"), "more work\n")
+    files = {f"sub/{name}": data for name, data in plugin_files(sub).items()}
+    repo.commit_files(files, "more work", released)
+    return repo, sub, released
+
+
+@pytest.mark.parametrize("tag", ["1.0.0", "release-1"])
+def test_a_plugin_in_a_subfolder_is_read_there_in_every_tag(tmp_path, tag):
+    # The tag released sub/plugin.json version 1.0.0 and HEAD has newer commits with the same version.
+    _, sub, released = subfolder_plugin(str(tmp_path / "mono"), tag, workflow="name: release\non:\n  push:\n    tags: ['v*']\n")
+    (issue,) = check_release_ready(sub)
+    assert issue.code == "release-version-reused" and issue.severity == ERROR
+    assert f"tag \"{tag}\"" in issue.message and released[:12] in issue.message
+
+
+def test_a_subfolder_plugin_uses_the_workflows_at_the_top_of_the_repository(tmp_path):
+    workflow = OFFICIAL_WORKFLOW + "        with:\n          plugin-json: plugin.json\n"
+    _, sub, _ = subfolder_plugin(str(tmp_path / "mono"), workflow=workflow)
+    issues = check_release_ready(sub)
+    assert "release-no-workflow" not in [issue.code for issue in issues]
+    (moved,) = [issue for issue in issues if issue.code == "release-workflow-manifest-path"]
+    assert 'this check read "sub/plugin.json"' in moved.message
+    workflow = OFFICIAL_WORKFLOW + "        with:\n          plugin-json: ./sub/plugin.json\n"
+    write_file(os.path.join(str(tmp_path / "mono"), ".github", "workflows", "release.yml"), workflow)
+    found = codes(sub)
+    assert "release-workflow-manifest-path" not in found and "release-next-bump" in found
+
+
+def test_a_broken_git_file_is_still_reported_once(tmp_path):
+    root = write_plugin(str(tmp_path / "r"))
+    write_file(os.path.join(root, ".git"), "gitdir: missing/dir\n")
+    found = codes(root)
+    assert found.count("release-git-error") == 1 and "release-no-workflow" not in found
+
+
+def test_a_subfolder_plugin_whose_tag_lacks_the_folder(tmp_path):
+    top = str(tmp_path / "mono")
+    repo, sub, _ = subfolder_plugin(top, "release-1")
+    repo.lightweight_tag("release-0", repo.commit_files({"other.txt": "x"}, "before the plugin", repo.second))
+    assert "release-version-reused" in codes(sub)  # a tag without sub/ releases nothing
+
+
+# ------------------------------------------------- partial clones (git clone --filter=blob:none)
+
+
+def drop_blob(repo: MockRepo, data: bytes) -> None:
+    oid = loose_object("blob", data)[0]
+    os.remove(os.path.join(repo.git_dir, "objects", oid[:2], oid[2:]))
+
+
+@pytest.mark.parametrize("tag", ["release-1", "1.0.0"])
+def test_a_partial_clone_without_the_tagged_manifest_is_not_a_missing_tag(tmp_path, tag):
+    root = str(tmp_path / "r")
+    write_plugin(root, workflow=None)
+    repo = MockRepo(root)
+    released = repo.commit_files(plugin_files(root), "release", repo.second)
+    repo.lightweight_tag(tag, released)
+    tagged_manifest = plugin_files(root)["plugin.json"]
+    write_file(os.path.join(root, "plugin.json"), json.dumps(valid_manifest(), indent=4) + "\n")  # still 1.0.0
+    repo.commit_files(plugin_files(root), "more work", released)
+    assert "release-version-reused" in codes(root)  # the complete clone
+    drop_blob(repo, tagged_manifest)  # the partial clone fetched only HEAD's blobs
+    found = codes(root)
+    assert "release-tag-missing" not in found and "release-tag-unverified" in found
+    unverified = [issue for issue in check_release_ready(root) if issue.code == "release-tag-unverified"]
+    assert "objects are missing" in unverified[0].message and f'tag "{tag}"' in unverified[0].message
+    if tag == "release-1":
+        (incomplete,) = [issue for issue in check_release_ready(root) if issue.code == "release-tags-incomplete"]
+        assert incomplete.severity == INFO and "git fetch --refetch" in incomplete.message
+        assert "If version 1.0.0 has never been released, release it with: git tag 1.0.0" in incomplete.message
+
+
+def test_many_unreadable_tags_in_a_partial_clone_do_not_hide_errors(tmp_path):
+    # One issue for all the tags whose plugin.json blob is missing: one per tag would fill the
+    # issue cap and push release-version-behind-tag out of the report (a false PASS).
+    from plugin_devkit.core.issues import MAX_ISSUES, failed
+
+    count = max(release_checker.MAX_SCANNED_TAGS, MAX_ISSUES) + 20
+    root = str(tmp_path / "r")
+    write_plugin(root, workflow=None)
+    repo = MockRepo(root)
+    files = plugin_files(root)
+    parent = repo.second
+    for number in range(1, count + 1):
+        data = (json.dumps(manifest_with(version=f"1.0.{number}"), indent=2) + "\n").encode()
+        commit = repo.commit_files({**files, "plugin.json": data}, f"release {number}", parent)
+        repo.lightweight_tag(f"1.0.{number}", commit)
+        drop_blob(repo, data)
+        parent = commit
+    repo.commit_files(files, "back to 1.0.0", parent)
+    issues = check_release_ready(root)
+    found = [issue.code for issue in issues]
+    assert "release-version-behind-tag" in found and "issues-truncated" not in found
+    assert failed(issues)
+    unverified = [issue for issue in issues if issue.code == "release-tag-unverified"]
+    assert len(unverified) == 1 and unverified[0].severity == INFO
+    scanned = min(count, release_checker.MAX_SCANNED_TAGS)
+    assert f"of {scanned} tags (the first: tag " in unverified[0].message
+    assert "objects are missing" in unverified[0].message

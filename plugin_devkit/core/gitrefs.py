@@ -29,6 +29,7 @@ __all__ = [
     "check_ref_name",
     "decompress_object",
     "find_git_dir",
+    "find_work_tree",
     "is_object_id",
     "object_id",
     "parse_git_config",
@@ -438,17 +439,30 @@ def _first_line_path(path: str) -> str:
 
 def find_git_dir(repo_path: str) -> str | None:
     """The git directory for ``repo_path`` or one of its parents, or ``None``."""
+    found = _locate(repo_path)
+    return None if found is None else found[1]
+
+
+def find_work_tree(repo_path: str) -> str | None:
+    """The folder holding the ``.git`` that :func:`find_git_dir` uses: ``repo_path``
+    itself or the parent whose repository contains it (``None`` if there is none)."""
+    found = _locate(repo_path)
+    return None if found is None else found[0]
+
+
+def _locate(repo_path: str) -> tuple[str, str] | None:
+    """``(folder holding .git, git directory)`` for ``repo_path`` or one of its parents."""
     current = os.path.abspath(repo_path)
     for _ in range(MAX_PARENT_SEARCH):
         dot_git = os.path.join(current, ".git")
         if os.path.isdir(dot_git):
-            return dot_git
+            return current, dot_git
         if os.path.isfile(dot_git):
             target = parse_gitdir_file(read_capped(dot_git, MAX_REF_FILE))
             resolved = os.path.normpath(target if os.path.isabs(target) else os.path.join(current, target))
             if not os.path.isdir(resolved):
                 raise ParseError(f".git points at {target[:200]!r}, which is not a directory")
-            return resolved
+            return current, resolved
         parent = os.path.dirname(current)
         if parent == current:
             return None
