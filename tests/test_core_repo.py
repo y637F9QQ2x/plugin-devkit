@@ -47,6 +47,10 @@ def test_manifest_problems(tmp_path):
     text = '{"name": "x", ' + __import__("json").dumps(valid_manifest())[1:]
     root = write_plugin(str(tmp_path / "dup"), manifest=text)
     assert codes(lint_folder(root)) == ["manifest-duplicate-key"]
+    many = "{" + "".join(f'"d{n}": 1, ' * 2 for n in range(30)) + __import__("json").dumps(valid_manifest())[1:]
+    issues = [issue for issue in lint_folder(write_plugin(str(tmp_path / "many"), manifest=many)) if issue.code == "manifest-duplicate-key"]
+    assert len(issues) == 21  # 20 listed, then the count of the rest
+    assert issues[-1].message.startswith("at least 10 more keys appear more than once in one object")
     root = write_plugin(str(tmp_path / "bom"), manifest=b"\xef\xbb\xbf" + __import__("json").dumps(valid_manifest()).encode())
     assert codes(lint_folder(root)) == ["manifest-bom"]
     root = write_plugin(str(tmp_path / "list"), manifest="[]")

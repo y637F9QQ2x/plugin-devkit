@@ -74,7 +74,9 @@ class GitRefs:
     ``tags`` maps tag names (without ``refs/tags/``) to the object id stored in
     the ref; ``peeled`` maps tag names to the commit id recorded by
     ``packed-refs`` peel lines or reftable peeled values. ``problems`` lists
-    refs that were ignored; ``backend`` is ``files`` or ``reftable``.
+    refs (and tag folders) that were ignored, at most :data:`MAX_PROBLEMS` of
+    them; ``ignored`` counts them all, also past that cap; ``backend`` is
+    ``files`` or ``reftable``.
 
     What the repository says about how complete its tags are: ``shallow`` is
     true for a shallow clone (git keeps a ``shallow`` file listing the cut-off
@@ -94,6 +96,20 @@ class GitRefs:
     shallow: bool = False
     remotes: tuple[str, ...] = ()
     no_tag_remotes: tuple[str, ...] = ()
+    ignored: int = 0
+
+
+class _Problems:
+    """Ignored refs: the first :data:`MAX_PROBLEMS` descriptions, and how many there were in all."""
+
+    def __init__(self) -> None:
+        self.items: list[str] = []
+        self.total = 0
+
+    def add(self, text: str) -> None:
+        self.total += 1
+        if len(self.items) < MAX_PROBLEMS:
+            self.items.append(text)
 
 
 @dataclass(frozen=True)
@@ -503,7 +519,7 @@ def _resolve(bases: tuple[str, ...], packed: Mapping[str, str], name: str) -> st
     raise LimitError("symbolic refs nest too deeply")
 
 
-def _loose_tags(common_dir: str, problems: list[str]) -> dict[str, str]:
+def _loose_tags(common_dir: str, problems: _Problems) -> dict[str, str]:
     tags: dict[str, str] = {}
     pending: list[tuple[str, str, int]] = [(os.path.join(common_dir, "refs", "tags"), "", 0)]
     while pending:
@@ -511,30 +527,37 @@ def _loose_tags(common_dir: str, problems: list[str]) -> dict[str, str]:
         try:
             with os.scandir(directory) as iterator:
                 entries = sorted(iterator, key=lambda entry: entry.name)
-        except OSError:
+        except FileNotFoundError:
+            if depth:  # a tag folder removed while it was read
+                problems.add(f"ignored the tag folder {prefix[:80]!r}: it disappeared while it was read")
+            continue  # a repository without refs/tags has only packed tags (or none)
+        except OSError as exc:
+            shown = prefix if depth else "refs/tags"
+            problems.add(f"ignored the tag folder {shown[:80]!r}: it cannot be read ({exc.strerror or type(exc).__name__})")
             continue
         for entry in entries:
             name = prefix + entry.name
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
                 is_file = entry.is_file(follow_symlinks=False)
-            except OSError:
+            except OSError as exc:
+                problems.add(f"ignored the tag ref {name[:80]!r}: it cannot be read ({exc.strerror or type(exc).__name__})")
                 continue
             if is_dir:
                 if depth + 1 < MAX_TAG_DEPTH:
                     pending.append((entry.path, name + "/", depth + 1))
+                else:
+                    problems.add(f"ignored the tag folder {name[:80]!r}: it is nested more than {MAX_TAG_DEPTH} levels deep")
                 continue
             if not is_file or not check_ref_name("refs/tags/" + name):
                 continue
             try:
                 kind, value = parse_ref_file(read_capped(entry.path, MAX_REF_FILE))
             except (ParseError, OSError) as exc:
-                if len(problems) < MAX_PROBLEMS:
-                    problems.append(f"ignored the broken tag ref {name[:80]!r}: {exc}")
+                problems.add(f"ignored the broken tag ref {name[:80]!r}: {exc}")
                 continue
             if kind != "id":
-                if len(problems) < MAX_PROBLEMS:
-                    problems.append(f"ignored the symbolic tag ref {name[:80]!r}")
+                problems.add(f"ignored the symbolic tag ref {name[:80]!r}")
                 continue
             if len(tags) >= MAX_REFS:
                 raise LimitError(f"more than {MAX_REFS} tags")
@@ -611,14 +634,13 @@ def _read_reftable_refs(git_dir: str, common: str) -> GitRefs:
         raise LimitError("symbolic refs nest too deeply")
     tags: dict[str, str] = {}
     peeled: dict[str, str] = {}
-    problems: list[str] = []
+    problems = _Problems()
     for name, entry in shared.items():
         if not name.startswith("refs/tags/"):
             continue
         short = name[len("refs/tags/") :]
         if not check_ref_name(name) or entry.kind != "id" or not is_object_id(entry.value):
-            if len(problems) < MAX_PROBLEMS:
-                problems.append(f"ignored the {'symbolic' if entry.kind == 'symref' else 'broken'} tag ref {short[:80]!r}")
+            problems.add(f"ignored the {'symbolic' if entry.kind == 'symref' else 'broken'} tag ref {short[:80]!r}")
             continue
         tags[short] = entry.value
         if entry.peeled:
@@ -630,8 +652,9 @@ def _read_reftable_refs(git_dir: str, common: str) -> GitRefs:
         head=head,
         tags=MappingProxyType(dict(sorted(tags.items()))),
         peeled=MappingProxyType(dict(sorted(peeled.items()))),
-        problems=tuple(problems),
+        problems=tuple(problems.items),
         backend="reftable",
+        ignored=problems.total,
     )
 
 
@@ -668,7 +691,7 @@ def _read_files_refs(git_dir: str, common: str) -> GitRefs:
     kind, value = parse_ref_file(read_capped(head_path, MAX_REF_FILE))
     head_ref = value if kind == "symref" else None
     head = _resolve(bases, packed, value) if kind == "symref" else value
-    problems: list[str] = []
+    problems = _Problems()
     tags: dict[str, str] = {}
     peeled: dict[str, str] = {}
     for name, target in packed.items():
@@ -688,7 +711,8 @@ def _read_files_refs(git_dir: str, common: str) -> GitRefs:
         head=head,
         tags=MappingProxyType(ordered),
         peeled=MappingProxyType(dict(sorted(peeled.items()))),
-        problems=tuple(problems),
+        problems=tuple(problems.items),
+        ignored=problems.total,
     )
 
 

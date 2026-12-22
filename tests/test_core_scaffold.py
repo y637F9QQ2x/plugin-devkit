@@ -94,6 +94,14 @@ def test_generated_ci_pins_the_devkit_release():
     assert DEVKIT_REF == plugin_devkit.__version__
 
 
+def test_generated_ci_runs_ubuntu_and_windows_only():
+    # A cancelled macOS job fails the whole run even when ubuntu and windows pass.
+    ci = scaffold(["ci"])[".github/workflows/ci.yml"]
+    assert "        os: [ubuntu-latest, windows-latest]\n" in ci
+    assert '        python-version: ["3.10", "3.11", "3.12", "3.13"]\n' in ci
+    assert "macos" not in ci.lower()
+
+
 def test_plugin_json_and_license():
     files = scaffold()
     manifest = json.loads(files["plugin.json"])

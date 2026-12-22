@@ -12,12 +12,14 @@ from devkit_helpers import (
     OFFICIAL_WORKFLOW,
     VALID_README,
     MockRepo,
+    PackBuilder,
     plugin_files,
     valid_manifest,
     write_file,
     write_plugin,
 )
 
+import plugin_devkit.core.gitobjects as gitobjects
 import plugin_devkit.core.release_checker as release_checker
 from plugin_devkit.core.issues import SEVERITIES, Issue
 from plugin_devkit.core.jsonsafe import MAX_MANIFEST_BYTES
@@ -206,6 +208,16 @@ def _release_scenarios(root: str, monkeypatch: Any) -> list[list[Issue]]:
     mock.lightweight_tag("v0.9.0", mock.first)
     mock.lightweight_tag("v1.0.0", mock.second)
     results.append(check_release_ready(path))  # more tags than the cap: only the newest is read
+    path, mock = repo("manyworkflows")
+    for number in range(release_checker.MAX_WORKFLOWS + 1):
+        write_file(os.path.join(path, ".github", "workflows", f"w{number:03}.yml"), "name: x\n")
+    results.append(check_release_ready(path))  # more workflow files than the scan cap
+    monkeypatch.setattr(gitobjects, "MAX_PACKS", 0)
+    path, mock = repo("manypacks")
+    builder = PackBuilder()
+    mock.lightweight_tag("v1.0.0", builder.add("blob", b"packed"))
+    builder.write(mock.git_dir)
+    results.append(check_release_ready(path))  # a pack past the cap is not read
     plain = write_plugin(os.path.join(root, "notgit"))
     monkeypatch.setattr(release_checker, "read_refs", lambda _path: None)
     results.append(check_release_ready(plain))

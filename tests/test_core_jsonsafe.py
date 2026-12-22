@@ -33,6 +33,15 @@ def test_duplicate_keys_are_reported_last_value_wins():
     parsed = loads('{"name": "a", "name": "b", "x": {"k": 1, "k": 2}}')
     assert parsed.value == {"name": "b", "x": {"k": 2}}
     assert parsed.duplicate_keys == ("k", "name")  # inner objects finish first
+    assert parsed.duplicate_count == 2
+
+
+def test_duplicate_keys_are_counted_past_the_cap(monkeypatch):
+    from plugin_devkit.core import jsonsafe
+
+    monkeypatch.setattr(jsonsafe, "MAX_DUPLICATES", 3)
+    parsed = loads("{" + ", ".join(f'"k{n}": 1, "k{n}": 2' for n in range(10)) + "}")
+    assert len(parsed.duplicate_keys) == 3 and parsed.duplicate_count == 10
 
 
 @pytest.mark.parametrize("text", ["NaN", "[Infinity]", '{"a": -Infinity}'])

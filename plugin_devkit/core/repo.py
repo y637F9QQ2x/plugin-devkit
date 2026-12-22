@@ -188,6 +188,17 @@ def _load_manifest(root: str, issues: list[Issue]) -> tuple[Any, Mapping[str, in
                 "manifest-duplicate-key",
             )
         )
+    unlisted = max(parsed.duplicate_count, len(parsed.duplicate_keys)) - MAX_DUPLICATE_REPORTS
+    if unlisted > 0:
+        issues.append(
+            Issue(
+                MANIFEST,
+                f"at least {unlisted} more keys appear more than once in one object; only the first "
+                f"{MAX_DUPLICATE_REPORTS} are listed",
+                ERROR,
+                "manifest-duplicate-key",
+            )
+        )
     return parsed.value, MappingProxyType(key_lines(decode_text(data).text))
 
 

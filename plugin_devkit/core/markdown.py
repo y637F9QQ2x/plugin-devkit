@@ -796,7 +796,7 @@ def _markdown_images(text: str, starts: list[int], first: int, definitions: dict
     if start < 0:
         return
     index = _TextIndex(text)
-    while start >= 0 and len(found) < MAX_IMAGES:
+    while start >= 0 and len(found) <= MAX_IMAGES:  # one past the cap tells the caller there are more
         resume = start + 2
         close = index.brackets.get(start + 1)
         if start not in index.escaped and close is not None:
@@ -813,7 +813,7 @@ def _markdown_images(text: str, starts: list[int], first: int, definitions: dict
 def _markdown_links(text: str, starts: list[int], first: int, definitions: dict[str, str], found: list[Link]) -> None:
     index = _TextIndex(text)
     for start, close in sorted(index.brackets.items()):
-        if len(found) >= MAX_LINKS:
+        if len(found) > MAX_LINKS:  # one past the cap tells the caller there are more
             return
         if start in index.escaped or (start > 0 and text[start - 1] == "!" and start - 1 not in index.escaped):
             continue
@@ -831,13 +831,15 @@ def _markdown_links(text: str, starts: list[int], first: int, definitions: dict[
 
 
 def _html_urls(document: Document) -> tuple[list[Image], list[Link]]:
+    """HTML images and links, each list capped on its own at one past its cap (so a full
+    list of one kind never stops the scan for the other)."""
     images: list[Image] = []
     links: list[Link] = []
     joined, starts = _joined(document, document.code_free)
     if "<" not in joined:
         return images, links
     for tag in _HTML_TAG.finditer(joined):
-        if len(images) >= MAX_IMAGES or len(links) >= MAX_LINKS:
+        if len(images) > MAX_IMAGES and len(links) > MAX_LINKS:
             break
         number = bisect.bisect_right(starts, tag.start())
         name = tag.group(1).lower()
@@ -865,36 +867,45 @@ def _html_urls(document: Document) -> tuple[list[Image], list[Link]]:
             for candidate in re.split(r",\s+", attributes["srcset"].strip()):
                 url = candidate.strip().split()[0] if candidate.strip() else ""
                 images.append(Image(url, number, "html"))
-    return images, links
+    return images[: MAX_IMAGES + 1], links[: MAX_LINKS + 1]
 
 
-def find_images(source: str | Document) -> list[Image]:
-    """Every Markdown (inline and reference) and HTML (``<img>``, ``srcset``,
-    ``<object>``, ``<embed>``) image."""
-    document = _document(source)
+def _scan_images(document: Document) -> tuple[list[Image], bool]:
+    """The first :data:`MAX_IMAGES` images, and whether there were more."""
     definitions, definition_lines = _definitions(document)
     found: list[Image] = []
     for text, starts, first in _runs(document, definition_lines):
-        if len(found) >= MAX_IMAGES:
+        if len(found) > MAX_IMAGES:
             break
         _markdown_images(text, starts, first, definitions, found)
     found.extend(_html_urls(document)[0])
     found.sort(key=lambda image: image.line)
-    return found[:MAX_IMAGES]
+    return found[:MAX_IMAGES], len(found) > MAX_IMAGES
 
 
-def find_links(source: str | Document) -> list[Link]:
-    """Every Markdown (inline and reference) and HTML (``<a href>``) link that is not an image."""
-    document = _document(source)
+def _scan_links(document: Document) -> tuple[list[Link], bool]:
+    """The first :data:`MAX_LINKS` links, and whether there were more."""
     definitions, definition_lines = _definitions(document)
     found: list[Link] = []
     for text, starts, first in _runs(document, definition_lines):
-        if len(found) >= MAX_LINKS:
+        if len(found) > MAX_LINKS:
             break
         _markdown_links(text, starts, first, definitions, found)
     found.extend(_html_urls(document)[1])
     found.sort(key=lambda link: link.line)
-    return found[:MAX_LINKS]
+    return found[:MAX_LINKS], len(found) > MAX_LINKS
+
+
+def find_images(source: str | Document) -> list[Image]:
+    """Every Markdown (inline and reference) and HTML (``<img>``, ``srcset``,
+    ``<object>``, ``<embed>``) image (at most :data:`MAX_IMAGES`)."""
+    return _scan_images(_document(source))[0]
+
+
+def find_links(source: str | Document) -> list[Link]:
+    """Every Markdown (inline and reference) and HTML (``<a href>``) link that is not an image
+    (at most :data:`MAX_LINKS`)."""
+    return _scan_links(_document(source))[0]
 
 
 # -------------------------------------------------------------- classification
@@ -1043,6 +1054,23 @@ def link_issues(source: str | Document, field: str) -> list[Issue]:
 def display_issues(source: str | Document, field: str) -> list[Issue]:
     """Image and link findings for text the Extension Manager displays, ordered by line."""
     document = _document(source)
-    issues = image_issues(document, field) + link_issues(document, field)
+    images, more_images = _scan_images(document)
+    links, more_links = _scan_links(document)
+    issues = [problem for image in images for problem in image_problems(image, field)]
+    for link in links:
+        issue = classify_link(link, field)
+        if issue is not None:
+            issues.append(issue)
     issues.sort(key=lambda issue: issue.line or 0)
+    for more, cap, kind in ((more_images, MAX_IMAGES, "images"), (more_links, MAX_LINKS, "links")):
+        if more:
+            issues.append(
+                Issue(
+                    field,
+                    f"the text has more than {cap} {kind}; only the first {cap} were checked, so at least one "
+                    f"more was not",
+                    WARNING,
+                    "list-too-long",
+                )
+            )
     return issues

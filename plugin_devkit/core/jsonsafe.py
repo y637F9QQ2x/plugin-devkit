@@ -46,14 +46,16 @@ class ParsedJson:
 
     ``duplicate_keys`` lists keys that occurred more than once in one object (the
     last value won), in the order the objects were completed (inner objects
-    first); ``encoding`` is how bytes input was decoded (``utf-8`` or
-    ``utf-8-sig`` when it started with a byte order mark; ``text`` for ``str``
-    input).
+    first), at most :data:`MAX_DUPLICATES` of them; ``duplicate_count`` counts
+    every repeated key, also past that cap; ``encoding`` is how bytes input was
+    decoded (``utf-8`` or ``utf-8-sig`` when it started with a byte order mark;
+    ``text`` for ``str`` input).
     """
 
     value: Any
     duplicate_keys: tuple[str, ...]
     encoding: str
+    duplicate_count: int = 0
 
     @property
     def had_bom(self) -> bool:
@@ -148,12 +150,15 @@ def loads(
 
     check_depth(text, max_depth)
     duplicates: list[str] = []
+    counted = [0]  # every repeated key, also past MAX_DUPLICATES
 
     def object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
-            if key in result and len(duplicates) < MAX_DUPLICATES:
-                duplicates.append(key)
+            if key in result:
+                counted[0] += 1
+                if len(duplicates) < MAX_DUPLICATES:
+                    duplicates.append(key)
             result[key] = value
         return result
 
@@ -175,7 +180,7 @@ def loads(
         raise LimitError("JSON nests too deeply") from None
     except (ValueError, OverflowError, MemoryError) as exc:
         raise ParseError(f"invalid JSON: {type(exc).__name__}") from None
-    return ParsedJson(value, tuple(duplicates), encoding)
+    return ParsedJson(value, tuple(duplicates), encoding, counted[0])
 
 
 def dumps(value: Any) -> str:

@@ -306,6 +306,10 @@ action: a value over its length limit makes the plugin fail to import instead of
 | `readme-no-usage` | warning | the README has no usage section |
 | `readme-no-license` | warning | the README has no license section |
 
+A usage section is a heading containing *usage*, *how to use*, *getting started*, *quick start*,
+*quickstart*, *commands*, *example(s)*, *tutorial* or *walkthrough*; a license section is a
+heading containing *license*, *licence*, *licensing* or *copyright*.
+
 #### Release readiness
 
 | Rule | Severity | Meaning |
@@ -314,6 +318,7 @@ action: a value over its length limit makes the plugin fail to import instead of
 | `release-no-readme` | error | README.md does not exist |
 | `release-no-entry-point` | error | \_\_init\_\_.py does not exist |
 | `release-no-workflow` | warning | no release workflow, so releases must be made by hand |
+| `release-workflows-truncated` | warning | more workflow files than the scan cap; the rest was not read |
 | `release-workflow-empty` | warning | release.yml (or release.yaml) is empty |
 | `release-workflow-manifest-path` | info | the release workflow releases a plugin.json in another folder |
 | `release-not-git` | error | the folder is not inside a git repository |
@@ -328,14 +333,12 @@ action: a value over its length limit makes the plugin fail to import instead of
 | `release-tags-incomplete` | info | a shallow or tagless clone may lack the tags of earlier releases |
 | `release-tag-unverified` | info | the version tag could not be compared with HEAD |
 | `release-tag-unresolved` | warning | a tag's objects are malformed |
+| `release-objects-truncated` | warning | packs or alternates past the read caps were not read |
 | `release-tag-not-head` | warning | the version tag does not point at HEAD |
 | `release-version-reused` | error | the version was already released, and HEAD has newer commits |
 | `release-next-bump` | info | the release workflow will publish HEAD as the next version |
 | `release-version-behind-tag` | error | a git tag has released a newer version than plugin.json |
 | `release-readme-changed` | info | README.md differs from the one at the latest release tag |
-A usage section is a heading containing *usage*, *how to use*, *getting started*, *quick start*,
-*quickstart*, *commands*, *example(s)*, *tutorial* or *walkthrough*; a license section is a
-heading containing *license*, *licence*, *licensing* or *copyright*.
 
 ## Limitations
 

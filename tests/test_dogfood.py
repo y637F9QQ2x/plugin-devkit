@@ -96,6 +96,18 @@ def test_this_repository_is_release_ready_apart_from_git_state():
     assert all(issue.severity == "info" for issue in issues if issue.code == "longdescription-displayed")
 
 
+def test_readme_tables_end_with_a_blank_line():
+    # In GitHub Flavored Markdown a table ends only at a blank line: a paragraph right after the
+    # last row would render as one more row of the table.
+    lines = _readme().split("\n")
+    for number, line in enumerate(lines[:-1]):
+        if line.startswith("|"):
+            following = lines[number + 1]
+            assert following.startswith("|") or not following.strip(), f"README.md line {number + 2}"
+    readme_rules = _readme().index("| `readme-no-license` |")
+    assert readme_rules < _readme().index("A usage section is a heading containing") < _readme().index("#### Release readiness")
+
+
 def test_readme_rule_tables_match_the_catalogue():
     documented = dict(re.findall(r"^\| `([a-z0-9-]+)` \| (error|warning|info) \|", _readme(), re.MULTILINE))
     assert documented == {rule.code: rule.severity for rule in RULES}

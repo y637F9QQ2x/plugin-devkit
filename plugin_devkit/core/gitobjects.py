@@ -414,7 +414,12 @@ class _Pack:
 
 
 class ObjectStore:
-    """The objects of one repository: its ``objects`` directory and its alternates."""
+    """The objects of one repository: its ``objects`` directory and its alternates.
+
+    ``truncated`` describes what was left unread (alternates past :data:`MAX_ALTERNATES`,
+    unreadable or quoted alternates entries, packs past :data:`MAX_PACKS`); objects stored
+    there look missing, so a caller reporting missing objects should say so.
+    """
 
     def __init__(self, common_dir: str, hash_length: int = 20, *, check: Callable[[], None] | None = None) -> None:
         """``check``, when given, is called during long pack reads (once per delta link and every
@@ -423,16 +428,19 @@ class ObjectStore:
             raise ValueError("hash_length must be 20 (SHA-1) or 32 (SHA-256)")
         self.hash_length = hash_length
         self._check = check
-        self.directories = self._directories(os.path.join(common_dir, "objects"))
+        self.truncated: list[str] = []
+        self.directories = self._directories(os.path.join(common_dir, "objects"), self.truncated)
         self._packs: list[_Pack] | None = None
         self._inflated = 0  # pack data inflated by every read of this store (MAX_INFLATED_PER_STORE)
 
     # -- discovery ---------------------------------------------------------------
 
     @staticmethod
-    def _directories(primary: str) -> list[str]:
+    def _directories(primary: str, truncated: list[str]) -> list[str]:
         found = [os.path.normpath(primary)]
         pending = [(found[0], 0)]
+        quoted = 0
+        dropped = 0
         while pending:
             directory, depth = pending.pop(0)
             path = os.path.join(directory, "info", "alternates")
@@ -440,21 +448,34 @@ class ObjectStore:
                 continue
             try:
                 text = read_capped(path, 64 << 10).decode("utf-8", "replace")
-            except (OSError, ParseError):
+            except (OSError, ParseError) as exc:
+                reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc) or type(exc).__name__
+                truncated.append(f"the alternates file {path} cannot be read ({reason}), so its object folders were not read")
                 continue
             for line in text.splitlines():
                 entry = line.strip()
-                if not entry or entry.startswith("#") or entry.startswith('"'):
+                if not entry or entry.startswith("#"):
+                    continue
+                if entry.startswith('"'):
+                    quoted += 1
                     continue
                 resolved = os.path.normpath(entry if os.path.isabs(entry) else os.path.join(directory, entry))
-                if resolved not in found and os.path.isdir(resolved) and len(found) < MAX_ALTERNATES + 1:
+                if resolved not in found and os.path.isdir(resolved):
+                    if len(found) >= MAX_ALTERNATES + 1:
+                        dropped += 1
+                        continue
                     found.append(resolved)
                     pending.append((resolved, depth + 1))
+        if quoted:
+            truncated.append(f"at least {quoted} quoted alternates entries were not read")
+        if dropped:
+            truncated.append(f"at least {dropped} alternate object folders past the cap of {MAX_ALTERNATES} were not read")
         return found
 
     def packs(self) -> list[_Pack]:
         if self._packs is None:
             packs = []
+            dropped = 0
             for directory in self.directories:
                 pack_dir = os.path.join(directory, "pack")
                 try:
@@ -462,10 +483,14 @@ class ObjectStore:
                 except OSError:
                     continue
                 for name in names:
+                    if not os.path.isfile(os.path.join(pack_dir, name[: -len(".idx")] + ".pack")):
+                        continue
                     if len(packs) >= MAX_PACKS:
-                        break
-                    if os.path.isfile(os.path.join(pack_dir, name[: -len(".idx")] + ".pack")):
-                        packs.append(_Pack(os.path.join(pack_dir, name), self.hash_length))
+                        dropped += 1
+                        continue
+                    packs.append(_Pack(os.path.join(pack_dir, name), self.hash_length))
+            if dropped:
+                self.truncated.append(f"at least {dropped} pack files past the cap of {MAX_PACKS} were not read")
             self._packs = packs
         return self._packs
 

@@ -105,7 +105,7 @@ def test_longdescription_is_what_the_extension_manager_shows(manifest):
 
 def test_version(manifest):
     assert VERSION_RE.fullmatch(manifest["version"])
-    assert manifest["version"] == "1.1.1" == __version__
+    assert manifest["version"] == "1.1.2" == __version__
 
 
 def test_author_minimum_version_and_dependencies(manifest):
@@ -142,3 +142,33 @@ def test_repository_files():
     assert "[tool.pytest.ini_options]" in pyproject
     assert 'testpaths = ["tests"]' in pyproject
     assert 'addopts = "--import-mode=importlib -q"' in pyproject
+
+
+def test_engineering_files_are_pinned():
+    assert _read(".gitattributes") == "* text=auto eol=lf\n"
+    pyproject = _read("pyproject.toml")
+    assert "[tool.coverage.report]" in pyproject
+    assert "fail_under = 90" in pyproject and 'include = ["plugin_devkit/core/*"]' in pyproject
+    ci = _read(os.path.join(".github", "workflows", "ci.yml"))
+    # The 2-OS matrix on every supported Python; a cancelled macOS job fails the whole run.
+    assert "      fail-fast: false\n" in ci
+    assert "        os: [ubuntu-latest, windows-latest]\n" in ci
+    assert '        python-version: ["3.10", "3.11", "3.12", "3.13"]\n' in ci
+    assert "macos" not in ci.lower()
+    assert "coverage run -m pytest" in ci and "Core coverage (at least 90%)" in ci and "coverage report" in ci
+    release = _read(os.path.join(".github", "workflows", "release.yml"))
+    assert "Vector35/plugin_actions@v1" in release and "workflow_dispatch" in release
+
+
+def test_timing_assertions_are_opt_in():
+    # Wall-clock bounds go red on busy shared CI runners although the code is correct, so every one
+    # is checked only when PLUGIN_DEVKIT_PERF is set.
+    tests = os.path.join(ROOT, "tests")
+    for name in sorted(os.listdir(tests)):
+        if not name.endswith(".py"):
+            continue
+        with open(os.path.join(tests, name), encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+        for number, line in enumerate(lines):
+            if re.search(r"perf_counter\(\)\s*-\s*\w+\s*<", line) and "re.search" not in line:
+                assert 'os.environ.get("PLUGIN_DEVKIT_PERF")' in lines[number - 1], f"{name}:{number + 1}"

@@ -27,6 +27,7 @@ from devkit_helpers import (
     write_plugin,
 )
 
+from plugin_devkit.core import gitobjects
 from plugin_devkit.core.errors import LimitError, ParseError
 from plugin_devkit.core.gitobjects import (
     CHECK_EVERY,
@@ -538,6 +539,7 @@ def test_alternates(tmp_path):
     store = ObjectStore(borrower.git_dir)
     assert store.read(blob) == ("blob", b"shared object") and store.read(packed) == ("blob", b"shared and packed")
     assert len(store.directories) == 2
+    assert store.truncated == ["at least 1 quoted alternates entries were not read"]
     # Alternates that point back at each other do not loop.
     write_file(os.path.join(shared.git_dir, "objects", "info", "alternates"), os.path.join(borrower.git_dir, "objects") + "\n")
     assert len(ObjectStore(borrower.git_dir).directories) == 2
@@ -678,3 +680,28 @@ def test_against_real_git_packs(tmp_path, offset_deltas):
     _git(str(tmp_path), "clone", "-q", "--shared", root, clone)
     borrowed = ObjectStore(os.path.join(clone, ".git"))
     assert borrowed.peel(_git(clone, "rev-parse", "refs/tags/1.0.5")) == _git(clone, "rev-parse", "HEAD")
+
+
+def test_dropped_alternates_and_packs_are_recorded(tmp_path, monkeypatch):
+    shared = MockRepo(str(tmp_path / "shared"))
+    builder = PackBuilder()
+    packed = builder.add("blob", b"in the second pack")
+    builder.write(shared.git_dir)
+    first = PackBuilder()
+    first.add("blob", b"in the first pack")
+    first.write(shared.git_dir)
+    borrower = MockRepo(str(tmp_path / "borrower"))
+    write_file(os.path.join(borrower.git_dir, "objects", "info", "alternates"), os.path.join(shared.git_dir, "objects") + "\n")
+    assert ObjectStore(borrower.git_dir).truncated == []
+    monkeypatch.setattr(gitobjects, "MAX_ALTERNATES", 0)
+    store = ObjectStore(borrower.git_dir)
+    assert store.truncated == ["at least 1 alternate object folders past the cap of 0 were not read"]
+    assert store.read(packed) is None  # looks missing: the note above says why
+    monkeypatch.setattr(gitobjects, "MAX_ALTERNATES", 16)
+    monkeypatch.setattr(gitobjects, "MAX_PACKS", 1)
+    store = ObjectStore(shared.git_dir)
+    store.packs()
+    assert store.truncated == ["at least 1 pack files past the cap of 1 were not read"]
+    write_file(os.path.join(borrower.git_dir, "objects", "info", "alternates"), b"x" * (64 << 10) + b"y")
+    (note,) = ObjectStore(borrower.git_dir).truncated
+    assert note.startswith("the alternates file ") and "so its object folders were not read" in note

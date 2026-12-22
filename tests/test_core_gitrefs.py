@@ -341,6 +341,37 @@ def test_deep_tag_directories_are_capped(tmp_path):
     repo.lightweight_tag("d0/v2.0.0", repo.second)
     refs = read_refs(repo.root)
     assert refs is not None and list(refs.tags) == ["d0/v2.0.0"]
+    # The skipped folder is reported, so a release tag in it is not silently missing.
+    assert refs.ignored == 1 and len(refs.problems) == 1
+    assert "nested more than 16 levels deep" in refs.problems[0] and "d0/d1/" in refs.problems[0]
+
+
+def test_ignored_refs_are_counted_past_the_problem_cap(tmp_path):
+    repo = MockRepo(str(tmp_path / "repo"))
+    for number in range(150):
+        write_file(os.path.join(repo.git_dir, "refs", "tags", f"bad{number:03}"), "zz\n")
+    refs = read_refs(repo.root)
+    assert refs is not None and len(refs.problems) == 100 and refs.ignored == 150
+
+
+def test_unreadable_tag_folders_and_entries_are_reported(tmp_path, monkeypatch):
+    repo = MockRepo(str(tmp_path / "repo"))
+    os.makedirs(os.path.join(repo.git_dir, "refs", "tags", "locked"))
+    scandir = os.scandir
+
+    def denied(path):
+        if os.path.basename(os.fspath(path)) == "locked":
+            raise PermissionError(13, "Permission denied")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", denied)
+    refs = read_refs(repo.root)
+    assert refs is not None and refs.ignored == 1
+    assert refs.problems == ("ignored the tag folder 'locked/': it cannot be read (Permission denied)",)
+    monkeypatch.setattr(os, "scandir", scandir)
+    shutil.rmtree(os.path.join(repo.git_dir, "refs", "tags"))
+    refs = read_refs(repo.root)  # no refs/tags folder at all is normal (only packed tags, or none)
+    assert refs is not None and refs.problems == () and refs.ignored == 0
 
 
 # ------------------------------------------------------------------- real git

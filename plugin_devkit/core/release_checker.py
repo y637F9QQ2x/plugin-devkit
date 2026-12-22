@@ -48,6 +48,7 @@ WORKFLOW_NAMES: tuple[str, ...] = ("release.yml", "release.yaml")
 MAX_WORKFLOW_BYTES = 1 << 20
 MAX_WORKFLOWS = 100
 MAX_LISTED_TAGS = 3
+MAX_LISTED_REFS = 10  # ignored tag refs listed one by one; the rest are counted in one issue
 MAX_SCANNED_TAGS = 500
 
 # No two blank runs touch (the optional "-" carries the blanks that follow it), so a long blank line
@@ -129,7 +130,21 @@ def scan_workflows(root: str, *, manifest: str = MANIFEST) -> tuple[Workflow, li
     except OSError:
         names = []
     found = Workflow("none", "", "")
-    for name in names[:MAX_WORKFLOWS]:
+    scanned = names[:MAX_WORKFLOWS]
+    if len(names) > MAX_WORKFLOWS:
+        # release.yml and release.yaml are always read, whatever their place in the sorted names.
+        scanned += [name for name in names[MAX_WORKFLOWS:] if name.lower() in WORKFLOW_NAMES]
+        issues.append(
+            Issue(
+                WORKFLOW_DIR,
+                f"{WORKFLOW_DIR} has {len(names)} workflow files; only {len(scanned)} of them were read "
+                f"(the first {MAX_WORKFLOWS} by name, and release.yml or release.yaml), so a release workflow "
+                "among the rest was not seen",
+                WARNING,
+                "release-workflows-truncated",
+            )
+        )
+    for name in scanned:
         field = f"{WORKFLOW_DIR}/{name}"
         path = os.path.join(directory, name)
         try:
@@ -185,17 +200,16 @@ def scan_workflows(root: str, *, manifest: str = MANIFEST) -> tuple[Workflow, li
 
 
 def _manifest_version(store: ObjectStore, commit: str, path: str = MANIFEST) -> str | None:
-    """The plugin.json version string at ``commit`` (``None`` if absent or unreadable).
+    """The plugin.json version string at ``commit`` (``None`` if absent or not valid JSON).
 
-    Raises :class:`MissingObjectError` when the repository lacks the objects to tell.
+    Raises :class:`MissingObjectError` when the repository lacks the objects to tell, and
+    :class:`ParseError` when an object on the way is corrupt or a read cap is hit.
     """
+    data = store.file_at(commit, path, limit=MAX_MANIFEST_BYTES)
+    if data is None:
+        return None
     try:
-        data = store.file_at(commit, path, limit=MAX_MANIFEST_BYTES)
-        if data is None:
-            return None
         manifest = loads(data).value
-    except MissingObjectError:
-        raise
     except ParseError:
         return None
     version = manifest.get("version") if type(manifest) is dict else None
@@ -269,6 +283,12 @@ def _releases(
         except MissingObjectError as exc:
             raw = None
             missing.append((name, str(exc)))
+        except ParseError as exc:  # a corrupt object or a read cap: the version at this tag is unknown
+            raw = None
+            issues.append(
+                Issue("git", f"{path} of tag {quote(name)} cannot be read: {exc}", WARNING, "release-tag-unresolved")
+            )
+            unresolved = True
         version = server_version(raw) if raw is not None else None
         if version is not None:
             named = tag_version(name)
@@ -350,8 +370,20 @@ def _readme_changed(store: ObjectStore, release: _Release, readme: str | None, p
         return []
     try:
         tagged = store.file_at(release.commit, path, limit=MAX_README_BYTES)
-    except ParseError:
-        return []
+    except MissingObjectError as exc:
+        return [
+            Issue(
+                "git",
+                f"{path} of the latest release tag {quote(release.tag)} cannot be read because objects are missing "
+                f"from the repository (a partial or shallow clone?): {exc}",
+                INFO,
+                "release-tag-unverified",
+            )
+        ]
+    except ParseError as exc:
+        return [
+            Issue("git", f"{path} of the latest release tag {quote(release.tag)} cannot be read: {exc}", WARNING, "release-tag-unresolved")
+        ]
     if tagged is not None and normalize_newlines(decode_text(tagged).text) == normalize_newlines(readme):
         return []
     state = "has no README.md" if tagged is None else "has a different README.md"
@@ -440,7 +472,17 @@ def _check_tag(
                 "release-not-git",
             )
         ]
-    issues = [Issue("git", problem, WARNING, "release-git-ref-ignored") for problem in refs.problems[:10]]
+    issues = [Issue("git", problem, WARNING, "release-git-ref-ignored") for problem in refs.problems[:MAX_LISTED_REFS]]
+    unlisted = max(refs.ignored, len(refs.problems)) - MAX_LISTED_REFS
+    if unlisted > 0:
+        issues.append(
+            Issue(
+                "git",
+                f"at least {unlisted} more tag refs or tag folders were ignored; each may hide an earlier release",
+                WARNING,
+                "release-git-ref-ignored",
+            )
+        )
     if type(manifest) is dict and type(manifest.get("plugin")) is dict:
         manifest = manifest["plugin"]
     version = manifest.get("version") if type(manifest) is dict else None
@@ -583,6 +625,10 @@ def _check_tag(
         latest_release = max(released, key=lambda release: (release.version or (0, 0, 0), release.tag))
         readme_path = f"{prefix}/{README}" if prefix else README
         issues.extend(_readme_changed(store, latest_release, readme, readme_path))
+    for note in store.truncated:  # objects stored there look missing: say why, so no clone is blamed
+        issues.append(
+            Issue("git", f"{note}; objects stored there were treated as missing", WARNING, "release-objects-truncated")
+        )
     return issues
 
 
