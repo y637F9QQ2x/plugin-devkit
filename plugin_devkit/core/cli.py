@@ -93,16 +93,16 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--strict", action="store_true", help="fail on warnings too")
 
     lint = commands.add_parser("lint", help="lint plugin.json, LICENSE, README.md and requirements.txt in a plugin folder")
-    lint.add_argument("path")
+    lint.add_argument("path", help="plugin folder (the one that holds plugin.json)")
     lint.add_argument("--build", type=int, default=None, help="compare with this Binary Ninja build number")
     add_output(lint)
 
     readme = commands.add_parser("readme", help="check a README file")
-    readme.add_argument("path")
+    readme.add_argument("path", help="README file to check")
     add_output(readme)
 
     release = commands.add_parser("release", help="check that a plugin repository is ready to release")
-    release.add_argument("path")
+    release.add_argument("path", help="plugin folder inside a git checkout")
     release.add_argument("--build", type=int, default=None, help="compare with this Binary Ninja build number")
     add_output(release)
 

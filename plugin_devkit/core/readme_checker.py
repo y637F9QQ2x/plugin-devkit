@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 
 from .issues import ERROR, WARNING, Issue
-from .markdown import MAX_CHARS, Document, Heading, display_issues, find_headings, parse
+from .markdown import MAX_CHARS, MAX_HEADINGS, Document, Heading, display_issues, find_headings, parse
 from .textutil import decode_text
 from .values import json_type, quote
 
@@ -88,6 +88,16 @@ def check_readme(text: str, *, field: str = README, displayed: bool = True) -> l
         )
     document = parse(text)
     headings = find_headings(document)
+    if len(headings) >= MAX_HEADINGS:
+        issues.append(
+            Issue(
+                field,
+                f"README has at least {MAX_HEADINGS} headings; headings past that were not checked, so a usage "
+                "or license section there was not seen",
+                WARNING,
+                "readme-truncated",
+            )
+        )
     if not headings:
         issues.append(Issue(field, "README has no heading; start it with '# <plugin name>'", WARNING, "readme-no-heading"))
     else:

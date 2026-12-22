@@ -1062,6 +1062,16 @@ def display_issues(source: str | Document, field: str) -> list[Issue]:
         if issue is not None:
             issues.append(issue)
     issues.sort(key=lambda issue: issue.line or 0)
+    if len(_definitions(document)[0]) >= MAX_DEFINITIONS:
+        issues.append(
+            Issue(
+                field,
+                f"the text has at least {MAX_DEFINITIONS} link reference definitions; definitions past that were "
+                "not read, so links that use them were not checked",
+                WARNING,
+                "list-too-long",
+            )
+        )
     for more, cap, kind in ((more_images, MAX_IMAGES, "images"), (more_links, MAX_LINKS, "links")):
         if more:
             issues.append(

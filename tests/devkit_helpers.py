@@ -524,13 +524,54 @@ DANGEROUS_MODULES = {
     "webbrowser",
     "asyncio",
 }
-DANGEROUS_OS = {"system", "popen", "startfile", "fork", "forkpty", "remove", "unlink"}
+DANGEROUS_OS = {
+    "system",
+    "popen",
+    "startfile",
+    "fork",
+    "forkpty",
+    "remove",
+    "unlink",
+    "rmdir",
+    "removedirs",
+    "kill",
+    "killpg",
+    "truncate",
+}
 DANGEROUS_OS_PREFIXES = ("spawn", "exec", "posix_spawn")
+# Functions of other standard modules that delete or move files or import code by name.
+DANGEROUS_MODULE_FUNCTIONS = {
+    "shutil": {"rmtree", "move"},
+    "importlib": {"import_module"},
+}
 
 
 def dangerous_os_name(name: str) -> bool:
     """True for an ``os`` function plugin code must not use (process creation, deleting files)."""
     return name in DANGEROUS_OS or name.startswith(DANGEROUS_OS_PREFIXES)
+
+
+def dangerous_module_function(module: str, name: str) -> bool:
+    """True for ``module.name`` that plugin code must not use (``os`` and :data:`DANGEROUS_MODULE_FUNCTIONS`)."""
+    if module == "os":
+        return dangerous_os_name(name)
+    return name in DANGEROUS_MODULE_FUNCTIONS.get(module, ())
+
+
+def _module_aliases(tree: ast.AST) -> dict[str, str]:
+    """Local names bound to a watched module: ``import os`` and ``import os as o`` both count."""
+    watched = {"os"} | set(DANGEROUS_MODULE_FUNCTIONS)
+    aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname is None:
+                    top = alias.name.split(".")[0]
+                    if top in watched:
+                        aliases[top] = top  # ``import os.path`` binds ``os`` too
+                elif alias.name in watched:
+                    aliases[alias.asname] = alias.name
+    return aliases
 NEWER_NAMES = {
     ("typing", "Self"),
     ("typing", "override"),
@@ -585,21 +626,35 @@ def rule_violations(path: str, source: str, package: str) -> list[str]:
         for name in names:
             if (module, name) in NEWER_NAMES:
                 problems.append(f"{path}: imports {module}.{name}, newer than Python 3.10")
-            if level == 0 and module == "os" and dangerous_os_name(name):
-                problems.append(f"{path}: imports os.{name}")
+            if level == 0 and dangerous_module_function(module, name):
+                problems.append(f"{path}: imports {module}.{name}")
         if module.split(".")[0] == "tomllib":
             problems.append(f"{path}: imports tomllib")
+    aliases = _module_aliases(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             function = node.func
             if isinstance(function, ast.Name) and function.id in DANGEROUS_CALLS:
                 problems.append(f"{path}:{node.lineno}: calls {function.id}")
+            if (
+                isinstance(function, ast.Name)
+                and function.id == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+            ):
+                # Only a literal dangerous name: ``getattr(os, "O_BINARY", 0)`` stays allowed.
+                module = aliases.get(node.args[0].id, node.args[0].id)
+                if dangerous_module_function(module, node.args[1].value):
+                    problems.append(f"{path}:{node.lineno}: uses {module}.{node.args[1].value}")
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             if (node.value.id, node.attr) in NEWER_NAMES:
                 problems.append(f"{path}:{node.lineno}: uses {node.value.id}.{node.attr}")
-            if node.value.id == "os" and dangerous_os_name(node.attr):
+            module = aliases.get(node.value.id, node.value.id)
+            if dangerous_module_function(module, node.attr):
                 # Called or not: a reference such as ``run = os.system`` is as dangerous as a call.
-                problems.append(f"{path}:{node.lineno}: uses os.{node.attr}")
+                problems.append(f"{path}:{node.lineno}: uses {module}.{node.attr}")
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and getattr(node, "type_params", None):
             problems.append(f"{path}:{node.lineno}: uses PEP 695 generics")
         if type(node).__name__ in {"TypeAlias", "TryStar"}:

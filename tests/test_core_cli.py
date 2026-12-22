@@ -106,6 +106,17 @@ def test_usage_errors(capsys):
     capsys.readouterr()
 
 
+@pytest.mark.parametrize(
+    ("command", "words"),
+    [("lint", "plugin folder"), ("readme", "README file"), ("release", "git checkout")],
+)
+def test_positional_arguments_are_described_in_help(capsys, command, words):
+    status, out, err = run(command, "--help")
+    captured = capsys.readouterr()
+    assert status == 0
+    assert words in out + err + captured.out + captured.err
+
+
 def test_output_survives_a_narrow_console_encoding(tmp_path):
     manifest = valid_manifest()
     manifest["name"] = "\u4e2d\u6587 Plugin"

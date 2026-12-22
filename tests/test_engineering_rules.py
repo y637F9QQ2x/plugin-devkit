@@ -62,6 +62,22 @@ def test_package_sources_follow_the_rules(path):
         ("from os import system\n", "imports os.system"),
         ("from os import popen as p\n", "imports os.popen"),
         ("eval('1')\n", "calls eval"),
+        ("import os as o\no.system('x')\n", "uses os.system"),
+        ("import os.path\nos.remove('x')\n", "uses os.remove"),
+        ("import os\ngetattr(os, 'system')('x')\n", "uses os.system"),
+        ("import os as o\ngetattr(o, 'unlink')\n", "uses os.unlink"),
+        ("import os\nos.rmdir('x')\n", "uses os.rmdir"),
+        ("import os\nos.removedirs('x')\n", "uses os.removedirs"),
+        ("import os\nos.kill(1, 9)\n", "uses os.kill"),
+        ("import os\nos.killpg(1, 9)\n", "uses os.killpg"),
+        ("import os\nos.truncate('x', 0)\n", "uses os.truncate"),
+        ("from os import rmdir\n", "imports os.rmdir"),
+        ("import shutil\nshutil.rmtree('x')\n", "uses shutil.rmtree"),
+        ("import shutil as sh\nsh.move('a', 'b')\n", "uses shutil.move"),
+        ("from shutil import rmtree\n", "imports shutil.rmtree"),
+        ("import importlib\nimportlib.import_module('x')\n", "uses importlib.import_module"),
+        ("import importlib as il\ngetattr(il, 'import_module')('x')\n", "uses importlib.import_module"),
+        ("from importlib import import_module\n", "imports importlib.import_module"),
     ],
 )
 def test_the_rule_scanner_catches_forbidden_calls(source, expected):
@@ -71,6 +87,15 @@ def test_the_rule_scanner_catches_forbidden_calls(source, expected):
 
 def test_the_rule_scanner_allows_safe_os_functions():
     source = "import os\nos.path.join('a', 'b')\nos.scandir('.')\nos.fstat(0)\nos.open('x', os.O_RDONLY)\nos.extsep\n"
+    assert rule_violations("plugin_devkit/core/x.py", source, PACKAGE) == []
+
+
+def test_the_rule_scanner_allows_safe_getattr_and_aliases():
+    source = (
+        "import os as o\nimport shutil\nimport importlib.util as u\n"
+        "getattr(o, 'O_BINARY', 0)\ngetattr(o, name)\no.path.join('a')\nshutil.copyfile('a', 'b')\n"
+        "u.find_spec('x')\ngetattr(shutil, 'copy')\n"
+    )
     assert rule_violations("plugin_devkit/core/x.py", source, PACKAGE) == []
 
 

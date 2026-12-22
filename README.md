@@ -107,12 +107,12 @@ writes the same job):
 plugin-lint:
   runs-on: ubuntu-latest
   steps:
-    - uses: actions/checkout@v4
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7
       with:
         repository: y637F9QQ2x/plugin-devkit
         path: .devkit
-    - uses: actions/setup-python@v5
+    - uses: actions/setup-python@v7
       with:
         python-version: "3.12"
     - run: python -m plugin_devkit.core.cli lint . --format github

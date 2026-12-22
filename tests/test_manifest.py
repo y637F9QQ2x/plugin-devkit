@@ -54,6 +54,14 @@ def test_required_keys_and_types(manifest):
     assert set(manifest) == set(REQUIRED), "unexpected keys in plugin.json"
 
 
+def test_plugin_json_is_canonical_lf_text(manifest):
+    with open(os.path.join(ROOT, "plugin.json"), "rb") as handle:
+        raw = handle.read()
+    assert b"\r" not in raw
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    assert raw.decode("utf-8") == json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+
+
 def test_metadata_version_and_api(manifest):
     assert manifest["pluginmetadataversion"] == 2
     assert manifest["api"] == ["python3"]

@@ -420,6 +420,18 @@ def requirements_issues(manifest: Any, text: str | None, field: str = REQUIREMEN
         for problem in parsed.problems[:MAX_REPORTED]:
             message = problem.message if problem.kind != "invalid" else f"invalid requirement: {problem.message}"
             issues.append(Issue(field, message, codes[problem.kind], names[problem.kind], problem.line))
+        unlisted = parsed.problems[MAX_REPORTED:]
+        if unlisted:
+            # Keep the worst severity of what was left out, so a dropped invalid line still fails the check.
+            kind = "invalid" if any(problem.kind == "invalid" for problem in unlisted) else unlisted[0].kind
+            issues.append(
+                Issue(
+                    field,
+                    f"{len(unlisted)} more requirements.txt problems were not listed (from line {unlisted[0].line})",
+                    codes[kind],
+                    names[kind],
+                )
+            )
         for requirement in parsed.requirements:
             if requirement.key in BINARY_NINJA_PACKAGES:
                 issues.append(
@@ -435,6 +447,16 @@ def requirements_issues(manifest: Any, text: str | None, field: str = REQUIREMEN
             keys.append(requirement.key)
     dependencies = manifest.get("dependencies") if type(manifest) is dict else None
     pip = _pip_keys(dependencies.get("pip")) if type(dependencies) is dict else None
+    if pip is not None and len(dependencies["pip"]) > MAX_REQUIREMENTS:
+        issues.append(
+            Issue(
+                "dependencies.pip",
+                f"dependencies.pip has {len(dependencies['pip'])} entries; only the first {MAX_REQUIREMENTS} were "
+                "compared with requirements.txt",
+                WARNING,
+                "list-too-long",
+            )
+        )
     if pip:
         if text is None:
             issues.append(

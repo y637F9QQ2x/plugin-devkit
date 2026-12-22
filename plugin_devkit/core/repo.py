@@ -122,6 +122,11 @@ def nested_plugin_folders(root: str) -> list[str]:
     Only the first :data:`MAX_SUBFOLDERS` subfolders in sorted order are looked
     into, so the result does not depend on the order the filesystem lists them in.
     """
+    return _nested_plugin_folders(root)[0]
+
+
+def _nested_plugin_folders(root: str) -> tuple[list[str], int]:
+    """:func:`nested_plugin_folders` plus the number of subfolders past the cap that were not searched."""
     names = []
     try:
         with os.scandir(root) as iterator:
@@ -132,13 +137,14 @@ def nested_plugin_folders(root: str) -> list[str]:
                 except OSError:
                     continue
     except OSError:
-        return []
+        return [], 0
     names.sort()
-    return [name for name in names[:MAX_SUBFOLDERS] if find_entry(os.path.join(root, name), MANIFEST) is not None]
+    found = [name for name in names[:MAX_SUBFOLDERS] if find_entry(os.path.join(root, name), MANIFEST) is not None]
+    return found, max(0, len(names) - MAX_SUBFOLDERS)
 
 
 def _missing_manifest(root: str) -> Issue:
-    nested = nested_plugin_folders(root)
+    nested, unsearched = _nested_plugin_folders(root)
     hint = ""
     if len(nested) == 1:
         hint = f"; did you mean the subfolder {quote(nested[0])}? It contains a plugin.json"
@@ -146,6 +152,8 @@ def _missing_manifest(root: str) -> Issue:
         shown = ", ".join(quote(name) for name in nested[:MAX_SUGGESTIONS])
         more = f" and {len(nested) - MAX_SUGGESTIONS} more" if len(nested) > MAX_SUGGESTIONS else ""
         hint = f"; these subfolders contain one: {shown}{more}. Choose the folder of one plugin"
+    if unsearched:
+        hint += f" (only the first {MAX_SUBFOLDERS} subfolders were searched; {unsearched} more were not)"
     return Issue(MANIFEST, f"plugin.json is missing{hint}", ERROR, "manifest-missing")
 
 

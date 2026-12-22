@@ -91,6 +91,23 @@ def test_release_workflow_is_the_official_wrapper():
     assert "tags:" not in workflow  # releases are not triggered by pushing tags
 
 
+def test_scaffold_workflows_use_the_action_majors_of_this_repository():
+    import re
+
+    files = scaffold(["ci", "release"])
+    with open(os.path.join(TESTS_DIR, "..", ".github", "workflows", "ci.yml"), encoding="utf-8") as handle:
+        own = handle.read()
+    own_majors = dict(re.findall(r"uses: (actions/[a-z-]+)@(v\d+)", own))
+    assert own_majors.get("actions/checkout") and own_majors.get("actions/setup-python")
+    with open(os.path.join(TESTS_DIR, "..", "README.md"), encoding="utf-8") as handle:
+        readme = handle.read()
+    for text in (files[".github/workflows/ci.yml"], files[".github/workflows/release.yml"], readme):
+        used = re.findall(r"uses: (actions/[a-z-]+)@(v\d+)", text)
+        assert used
+        for action, major in used:
+            assert own_majors.get(action) == major, (action, major)
+
+
 def test_names_with_style_words_are_allowed_with_advice():
     files = generate_scaffold("Shell Extension Parser", "shell_parser", "Jane Doe", [], year=2026)
     assert json.loads(files["plugin.json"])["name"] == "Shell Extension Parser"

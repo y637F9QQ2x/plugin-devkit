@@ -190,6 +190,19 @@ def _list_items(key: str, value: list[Any], issues: list[Issue]) -> list[Any]:
     return value
 
 
+def _object_keys_cap(key: str, value: dict[Any, Any], issues: list[Issue]) -> None:
+    """Note an object with more keys than :data:`MAX_LIST_ITEMS` (only the first ones are checked)."""
+    if len(value) > MAX_LIST_ITEMS:
+        issues.append(
+            Issue(
+                key,
+                f"{key} has {len(value)} keys; only the first {MAX_LIST_ITEMS} were checked",
+                WARNING,
+                "list-too-long",
+            )
+        )
+
+
 def _as_text(value: Any) -> str | None:
     if isinstance(value, (bytes, bytearray)):
         return decode_text(bytes(value)).text
@@ -497,11 +510,17 @@ def _check_license(data: dict[Any, Any], issues: list[Issue]) -> None:
     for key in LICENSE_KEYS:
         if key not in value:
             issues.append(Issue(f"license.{key}", f"license.{key} is missing", ERROR, "license-missing-key"))
-    for key in list(value)[:MAX_UNKNOWN_KEYS]:
+    keys = list(value)
+    for key in keys[:MAX_UNKNOWN_KEYS]:
         if key not in LICENSE_KEYS:
             issues.append(
                 Issue(_field("license", key), f"license has the unknown key {show(key)}", WARNING, "license-unknown-key")
             )
+    unlisted = sum(1 for key in keys[MAX_UNKNOWN_KEYS:] if key not in LICENSE_KEYS)
+    if unlisted:
+        issues.append(
+            Issue("license", f"{unlisted} more unknown license keys were not listed", WARNING, "license-unknown-key")
+        )
     name = value.get("name", _MISSING)
     if name is not _MISSING:
         if type(name) is not str:
@@ -562,6 +581,7 @@ def _check_install_instructions(data: dict[Any, Any], platforms: list[str], issu
             _wrong_type("installinstructions", "an object that maps platforms to text", value, code="wrong-type-ignored")
         )
         return
+    _object_keys_cap("installinstructions", value, issues)
     written = False
     for key, text in list(value.items())[:MAX_LIST_ITEMS]:
         field = _field("installinstructions", key)
@@ -608,6 +628,7 @@ def _check_dependencies(data: dict[Any, Any], issues: list[Issue]) -> None:
     if type(value) is not dict:
         issues.append(_wrong_type("dependencies", "an object (use {} for none)", value, code="wrong-type-ignored"))
         return
+    _object_keys_cap("dependencies", value, issues)
     for key, entries in list(value.items())[:MAX_LIST_ITEMS]:
         field = _field("dependencies", key)
         if type(key) is not str or key not in DEPENDENCY_KEYS:
@@ -706,10 +727,15 @@ def _check_build(data: dict[Any, Any], key: str, prefix: str, issues: list[Issue
 def _check_unicode(data: dict[Any, Any], issues: list[Issue]) -> None:
     stack: list[tuple[str, Any]] = [("", data)]
     reported = 0
-    while stack and reported < MAX_UNICODE_REPORTS:
+    unlisted = 0  # past MAX_UNICODE_REPORTS: counted (the value is already size-capped), not listed
+    while stack:
         path, value = stack.pop()
         if type(value) is str:
-            if has_surrogates(value):
+            if not has_surrogates(value):
+                continue
+            if reported >= MAX_UNICODE_REPORTS:
+                unlisted += 1
+            else:
                 issues.append(
                     Issue(
                         path or MANIFEST,
@@ -725,7 +751,11 @@ def _check_unicode(data: dict[Any, Any], issues: list[Issue]) -> None:
             for key, item in reversed(items):
                 stack.append((_field(path, key), item))
             for key, _ in items:
-                if type(key) is str and has_surrogates(key) and reported < MAX_UNICODE_REPORTS:
+                if type(key) is not str or not has_surrogates(key):
+                    continue
+                if reported >= MAX_UNICODE_REPORTS:
+                    unlisted += 1
+                else:
                     issues.append(
                         Issue(
                             path or MANIFEST,
@@ -738,6 +768,15 @@ def _check_unicode(data: dict[Any, Any], issues: list[Issue]) -> None:
         elif type(value) is list:
             for index in range(len(value) - 1, -1, -1):
                 stack.append((f"{path}[{index}]", value[index]))
+    if unlisted:
+        issues.append(
+            Issue(
+                MANIFEST,
+                f"{unlisted} more keys or values with unpaired surrogate escapes were not listed",
+                ERROR,
+                "invalid-unicode",
+            )
+        )
 
 
 def _license_lines(text: str) -> tuple[list[str], int]:
