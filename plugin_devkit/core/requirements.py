@@ -447,16 +447,6 @@ def requirements_issues(manifest: Any, text: str | None, field: str = REQUIREMEN
             keys.append(requirement.key)
     dependencies = manifest.get("dependencies") if type(manifest) is dict else None
     pip = _pip_keys(dependencies.get("pip")) if type(dependencies) is dict else None
-    if pip is not None and len(dependencies["pip"]) > MAX_REQUIREMENTS:
-        issues.append(
-            Issue(
-                "dependencies.pip",
-                f"dependencies.pip has {len(dependencies['pip'])} entries; only the first {MAX_REQUIREMENTS} were "
-                "compared with requirements.txt",
-                WARNING,
-                "list-too-long",
-            )
-        )
     if pip:
         if text is None:
             issues.append(
@@ -469,6 +459,17 @@ def requirements_issues(manifest: Any, text: str | None, field: str = REQUIREMEN
                 )
             )
         else:
+            if len(dependencies["pip"]) > MAX_REQUIREMENTS:
+                # Only said where the comparison ran; plugin.json's own list cap is the linter's note.
+                issues.append(
+                    Issue(
+                        "dependencies.pip",
+                        f"dependencies.pip has {len(dependencies['pip'])} entries; only the first {MAX_REQUIREMENTS} "
+                        "were compared with requirements.txt",
+                        WARNING,
+                        "list-too-long",
+                    )
+                )
             missing = sorted(set(pip) - set(keys))
             extra = sorted(set(keys) - set(pip))
             if missing or extra:

@@ -537,7 +537,12 @@ DANGEROUS_OS = {
     "kill",
     "killpg",
     "truncate",
+    "rename",
+    "renames",
+    "replace",
 }
+# Method names that delete files whatever object they are called on (pathlib.Path(...).unlink()).
+DANGEROUS_METHODS = {"unlink", "rmdir"}
 DANGEROUS_OS_PREFIXES = ("spawn", "exec", "posix_spawn")
 # Functions of other standard modules that delete or move files or import code by name.
 DANGEROUS_MODULE_FUNCTIONS = {
@@ -648,6 +653,35 @@ def rule_violations(path: str, source: str, package: str) -> list[str]:
                 module = aliases.get(node.args[0].id, node.args[0].id)
                 if dangerous_module_function(module, node.args[1].value):
                     problems.append(f"{path}:{node.lineno}: uses {module}.{node.args[1].value}")
+            if (
+                isinstance(function, ast.Attribute)
+                and function.attr in DANGEROUS_METHODS
+                and not (isinstance(function.value, ast.Name) and function.value.id in aliases)
+            ):
+                # A watched module (os.unlink) is reported below; this catches Path(...).unlink().
+                problems.append(f"{path}:{node.lineno}: calls .{function.attr}()")
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)
+        ):
+            # vars(os)["system"] and os.__dict__["system"] reach the same function by name.
+            holder = node.value
+            target = None
+            if (
+                isinstance(holder, ast.Call)
+                and isinstance(holder.func, ast.Name)
+                and holder.func.id == "vars"
+                and len(holder.args) == 1
+                and isinstance(holder.args[0], ast.Name)
+            ):
+                target = holder.args[0].id
+            elif isinstance(holder, ast.Attribute) and holder.attr == "__dict__" and isinstance(holder.value, ast.Name):
+                target = holder.value.id
+            if target is not None:
+                module = aliases.get(target, target)
+                if dangerous_module_function(module, node.slice.value):
+                    problems.append(f"{path}:{node.lineno}: uses {module}.{node.slice.value}")
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             if (node.value.id, node.attr) in NEWER_NAMES:
                 problems.append(f"{path}:{node.lineno}: uses {node.value.id}.{node.attr}")

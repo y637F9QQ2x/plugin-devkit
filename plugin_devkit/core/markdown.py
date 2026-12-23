@@ -542,14 +542,26 @@ def _is_paragraph_line(line: str | None) -> bool:
 
 def find_headings(source: str | Document) -> list[Heading]:
     """Every ATX (``# x``), setext (underlined) and HTML (``<h1>``, may span lines) heading."""
+    return _collect_headings(_document(source), MAX_HEADINGS)[:MAX_HEADINGS]
+
+
+def _find_headings_capped(source: str | Document) -> tuple[list[Heading], bool]:
+    """:func:`find_headings` plus whether a heading past :data:`MAX_HEADINGS` was left out."""
     document = _document(source)
+    headings = find_headings(document)
+    more = len(headings) >= MAX_HEADINGS and len(_collect_headings(document, MAX_HEADINGS + 1)) > MAX_HEADINGS
+    return headings, more
+
+
+def _collect_headings(document: Document, limit: int) -> list[Heading]:
+    """Up to ``limit`` headings, sorted by line."""
     headings: list[Heading] = []
     used: set[int] = set()
     prefixes = document.prefixes or (0,) * len(document.lines)
     code_free = [_strip_prefix(line, prefixes[index]) for index, line in enumerate(document.code_free)]
     text_lines = [_strip_prefix(line, prefixes[index]) for index, line in enumerate(document.text_lines)]
     for index, line in enumerate(code_free):
-        if len(headings) >= MAX_HEADINGS:
+        if len(headings) >= limit:
             break
         full = text_lines[index]
         if line is None or full is None:
@@ -580,7 +592,7 @@ def find_headings(source: str | Document) -> list[Heading]:
     if "<" in joined:
         position = 0
         for candidate in _HTML_HEADING_START.finditer(joined):
-            if len(headings) >= MAX_HEADINGS:
+            if len(headings) >= limit:
                 break
             start = candidate.start()
             if start < position:
@@ -592,7 +604,7 @@ def find_headings(source: str | Document) -> list[Heading]:
             number = bisect.bisect_right(starts, match.start())
             headings.append(Heading(int(match.group(1)), heading_text(match.group(2)), number, "html"))
     headings.sort(key=lambda heading: heading.line)
-    return headings[:MAX_HEADINGS]
+    return headings
 
 
 def first_heading(source: str | Document) -> Heading | None:
@@ -609,13 +621,18 @@ def _label_key(label: str) -> str:
 
 def _definitions(document: Document) -> tuple[dict[str, str], set[int]]:
     """Link reference definitions (``[label]: url "title"``; the first one wins) and their lines."""
+    definitions, used_lines, _more = _definitions_capped(document)
+    return definitions, used_lines
+
+
+def _definitions_capped(document: Document) -> tuple[dict[str, str], set[int], bool]:
+    """:func:`_definitions` plus whether a definition with a new label past :data:`MAX_DEFINITIONS` was left out."""
     definitions: dict[str, str] = {}
     used_lines: set[int] = set()
     lines = document.text_lines
     prefixes = document.prefixes or (0,) * len(lines)
     for index, raw in enumerate(lines):
-        if len(definitions) >= MAX_DEFINITIONS:
-            break
+        full = len(definitions) >= MAX_DEFINITIONS
         if raw is None or "]:" not in raw:
             continue
         line = raw[prefixes[index] :]
@@ -627,13 +644,18 @@ def _definitions(document: Document) -> tuple[dict[str, str], set[int]]:
             follow = _DEFINITION_TARGET.fullmatch((lines[index + 1] or "")[prefixes[index + 1] :])
             if follow is not None:
                 target = follow.group(1) if follow.group(1) is not None else follow.group(2)
-                used_lines.add(index + 1)
+                if not full:
+                    used_lines.add(index + 1)
         key = _label_key(match.group(1))
         if target is not None and key:
+            if full:
+                if key not in definitions:
+                    return definitions, used_lines, True  # this one and any later ones were not read
+                continue  # a repeated label: the first definition wins, so nothing is lost
             used_lines.add(index)
             if key not in definitions:
                 definitions[key] = target
-    return definitions, used_lines
+    return definitions, used_lines, False
 
 
 class _TextIndex:
@@ -1062,11 +1084,11 @@ def display_issues(source: str | Document, field: str) -> list[Issue]:
         if issue is not None:
             issues.append(issue)
     issues.sort(key=lambda issue: issue.line or 0)
-    if len(_definitions(document)[0]) >= MAX_DEFINITIONS:
+    if _definitions_capped(document)[2]:
         issues.append(
             Issue(
                 field,
-                f"the text has at least {MAX_DEFINITIONS} link reference definitions; definitions past that were "
+                f"the text has more than {MAX_DEFINITIONS} link reference definitions; definitions past that were "
                 "not read, so links that use them were not checked",
                 WARNING,
                 "list-too-long",

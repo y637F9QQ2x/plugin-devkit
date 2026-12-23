@@ -78,6 +78,15 @@ def test_package_sources_follow_the_rules(path):
         ("import importlib\nimportlib.import_module('x')\n", "uses importlib.import_module"),
         ("import importlib as il\ngetattr(il, 'import_module')('x')\n", "uses importlib.import_module"),
         ("from importlib import import_module\n", "imports importlib.import_module"),
+        ("import os\nos.rename('a', 'b')\n", "uses os.rename"),
+        ("import os\nos.renames('a', 'b')\n", "uses os.renames"),
+        ("import os as o\no.replace('a', 'b')\n", "uses os.replace"),
+        ("from os import replace\n", "imports os.replace"),
+        ("import pathlib\npathlib.Path('x').unlink()\n", "calls .unlink()"),
+        ("from pathlib import Path\nPath('x').rmdir()\n", "calls .rmdir()"),
+        ("import os\nvars(os)['system']('x')\n", "uses os.system"),
+        ("import os as o\no.__dict__['unlink']('x')\n", "uses os.unlink"),
+        ("import shutil\nvars(shutil)['rmtree']('x')\n", "uses shutil.rmtree"),
     ],
 )
 def test_the_rule_scanner_catches_forbidden_calls(source, expected):
@@ -95,6 +104,14 @@ def test_the_rule_scanner_allows_safe_getattr_and_aliases():
         "import os as o\nimport shutil\nimport importlib.util as u\n"
         "getattr(o, 'O_BINARY', 0)\ngetattr(o, name)\no.path.join('a')\nshutil.copyfile('a', 'b')\n"
         "u.find_spec('x')\ngetattr(shutil, 'copy')\n"
+    )
+    assert rule_violations("plugin_devkit/core/x.py", source, PACKAGE) == []
+
+
+def test_the_rule_scanner_allows_safe_replace_and_subscripts():
+    source = (
+        "import os\nimport dataclasses\n'a'.replace('a', 'b')\ndataclasses.replace(x)\n"
+        "vars(os)['sep']\nos.__dict__['path']\nvars(x)['system']\nd['unlink']\n"
     )
     assert rule_violations("plugin_devkit/core/x.py", source, PACKAGE) == []
 

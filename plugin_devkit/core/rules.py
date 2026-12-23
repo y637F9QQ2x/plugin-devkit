@@ -34,7 +34,7 @@ RULES: tuple[Rule, ...] = (
     Rule("unknown-key", WARNING, "manifest", "a key that metadata version 2 does not define"),
     Rule("wrong-type", ERROR, "manifest", "a value has the wrong JSON type"),
     Rule("wrong-type-ignored", WARNING, "manifest", "an ignored field (installinstructions, dependencies) has the wrong type"),
-    Rule("list-too-long", WARNING, "manifest", "a list exceeds the item cap; the rest was not checked"),
+    Rule("list-too-long", WARNING, "manifest", "a list, object or README link, image or definition set exceeds its item cap; the rest was not checked"),
     Rule("metadata-version", ERROR, "manifest", "pluginmetadataversion is not 2"),
     Rule("name-empty", ERROR, "manifest", "name is empty"),
     Rule("name-too-long", ERROR, "manifest", "name is longer than 64 characters"),
@@ -121,7 +121,7 @@ RULES: tuple[Rule, ...] = (
     # README.md
     Rule("readme-invalid", ERROR, "readme", "the README is not text"),
     Rule("readme-empty", ERROR, "readme", "the README is empty"),
-    Rule("readme-truncated", WARNING, "readme", "the README exceeds the size cap; the rest was not checked"),
+    Rule("readme-truncated", WARNING, "readme", "the README exceeds the size or heading cap; the rest was not checked"),
     Rule("readme-no-heading", WARNING, "readme", "the README has no heading"),
     Rule("readme-title-binary-ninja", WARNING, "readme", 'the first heading contains "Binary Ninja"'),
     Rule("readme-no-usage", WARNING, "readme", "the README has no usage section"),

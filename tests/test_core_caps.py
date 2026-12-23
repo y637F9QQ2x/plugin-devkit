@@ -9,7 +9,6 @@ from devkit_helpers import LICENSE_TEXT, VALID_README, valid_manifest, write_plu
 
 from plugin_devkit.core import linter as linter_module
 from plugin_devkit.core import markdown as markdown_module
-from plugin_devkit.core import readme_checker as readme_module
 from plugin_devkit.core import repo as repo_module
 from plugin_devkit.core import requirements as requirements_module
 from plugin_devkit.core.issues import ERROR, WARNING
@@ -109,6 +108,14 @@ def test_dependencies_pip_past_the_cap_is_noted(monkeypatch):
     assert not [issue for issue in issues if issue.code == "list-too-long"]
 
 
+def test_dependencies_pip_past_the_cap_without_requirements_txt_claims_no_comparison(monkeypatch):
+    # Nothing was compared, so the only finding is the missing file; the linter notes plugin.json's own list cap.
+    monkeypatch.setattr(requirements_module, "MAX_REQUIREMENTS", 2)
+    issues = requirements_issues({"dependencies": {"pip": ["a", "b", "c"]}}, None)
+    assert [issue.code for issue in issues] == ["dependencies-pip-mismatch"]
+    assert not any("compared with requirements.txt" in issue.message for issue in issues)
+
+
 def test_subfolders_past_the_cap_are_noted(tmp_path, monkeypatch):
     monkeypatch.setattr(repo_module, "MAX_SUBFOLDERS", 2)
     for name in ("a", "b", "c", "d"):
@@ -126,25 +133,59 @@ def test_subfolders_past_the_cap_are_noted(tmp_path, monkeypatch):
 
 
 def test_headings_past_the_cap_are_noted(monkeypatch):
+    # VALID_README has 3 headings; the cap is read from the markdown module at call time.
     monkeypatch.setattr(markdown_module, "MAX_HEADINGS", 2)
-    monkeypatch.setattr(readme_module, "MAX_HEADINGS", 2)
     issues = check_readme(VALID_README, displayed=False)
     notes = [issue for issue in issues if issue.code == "readme-truncated"]
     assert len(notes) == 1 and notes[0].severity == WARNING
-    assert notes[0].message.startswith("README has at least 2 headings; headings past that were not checked")
+    assert notes[0].message.startswith("README has more than 2 headings; headings past that were not checked")
 
 
 def test_headings_under_the_cap_get_no_note():
     assert check_readme(VALID_README, displayed=False) == []
 
 
+def test_headings_exactly_at_the_cap_get_no_note(monkeypatch):
+    monkeypatch.setattr(markdown_module, "MAX_HEADINGS", 3)
+    assert check_readme(VALID_README, displayed=False) == []
+    html = "# A\n\n<h2>B</h2>\n\n## C\n\nUsage\n=====\n\nLicense\n-------\n"
+    monkeypatch.setattr(markdown_module, "MAX_HEADINGS", 5)
+    assert not [issue for issue in check_readme(html, displayed=False) if issue.code == "readme-truncated"]
+    monkeypatch.setattr(markdown_module, "MAX_HEADINGS", 4)
+    assert [issue.code for issue in check_readme(html, displayed=False)] == ["readme-truncated"]
+
+
 def test_reference_definitions_past_the_cap_are_noted(monkeypatch):
-    text = "# T\n\n[a]: https://example.com/a\n[b]: https://example.com/b\n"
+    text = "# T\n\n[a]: https://example.com/a\n[b]: https://example.com/b\n[c]: https://example.com/c\n"
     assert not [issue for issue in display_issues(text, "README.md") if issue.code == "list-too-long"]
     monkeypatch.setattr(markdown_module, "MAX_DEFINITIONS", 2)
     notes = [issue for issue in display_issues(text, "README.md") if issue.code == "list-too-long"]
     assert len(notes) == 1 and notes[0].severity == WARNING
-    assert "at least 2 link reference definitions" in notes[0].message
+    assert "more than 2 link reference definitions" in notes[0].message
+
+
+def test_reference_definitions_exactly_at_the_cap_get_no_note(monkeypatch):
+    monkeypatch.setattr(markdown_module, "MAX_DEFINITIONS", 2)
+    text = "# T\n\n[a]: https://example.com/a\n[b]: https://example.com/b\n"
+    assert not [issue for issue in display_issues(text, "README.md") if issue.code == "list-too-long"]
+    # a repeated label past the cap loses nothing (the first definition wins)
+    repeated = text + "[A]: https://example.com/other\nsee [b]\n"
+    assert not [issue for issue in display_issues(repeated, "README.md") if issue.code == "list-too-long"]
+    # the definitions that were read, and their lines, are what they were before the cap check
+    document = markdown_module.parse(repeated)
+    assert markdown_module._definitions(document) == (
+        {"a": "https://example.com/a", "b": "https://example.com/b"},
+        {2, 3},
+    )
+
+
+def test_readme_rule_table_matches_the_catalogue():
+    from plugin_devkit.core.rules import RULES
+
+    readme = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md"), encoding="utf-8").read()
+    for rule in RULES:
+        if rule.code in ("list-too-long", "readme-truncated"):
+            assert f"| `{rule.code}` | {rule.severity} | {rule.summary} |" in readme, rule.code
 
 
 def test_severities_reuse_the_catalogued_rules():

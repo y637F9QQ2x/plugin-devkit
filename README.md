@@ -206,7 +206,7 @@ action: a value over its length limit makes the plugin fail to import instead of
 | `unknown-key` | warning | a key that metadata version 2 does not define |
 | `wrong-type` | error | a value has the wrong JSON type |
 | `wrong-type-ignored` | warning | an ignored field (installinstructions, dependencies) has the wrong type |
-| `list-too-long` | warning | a list exceeds the item cap; the rest was not checked |
+| `list-too-long` | warning | a list, object or README link, image or definition set exceeds its item cap; the rest was not checked |
 | `metadata-version` | error | pluginmetadataversion is not 2 |
 | `name-empty` | error | name is empty |
 | `name-too-long` | error | name is longer than 64 characters |
@@ -300,7 +300,7 @@ action: a value over its length limit makes the plugin fail to import instead of
 | --- | --- | --- |
 | `readme-invalid` | error | the README is not text |
 | `readme-empty` | error | the README is empty |
-| `readme-truncated` | warning | the README exceeds the size cap; the rest was not checked |
+| `readme-truncated` | warning | the README exceeds the size or heading cap; the rest was not checked |
 | `readme-no-heading` | warning | the README has no heading |
 | `readme-title-binary-ninja` | warning | the first heading contains "Binary Ninja" |
 | `readme-no-usage` | warning | the README has no usage section |
