@@ -9,7 +9,7 @@ assert on it, and :func:`reset` forgets all of it.
 Script the answers of interactive prompts with :func:`queue_answers`; a queued
 exception is raised instead of returned. ``get_form_input`` takes one queued
 answer per form (see its docstring). :class:`PluginCommand` ``invoke`` runs a
-command the way the UI does, honouring its ``is_valid`` callback.
+command the way the UI does, honoring its ``is_valid`` callback.
 
 A fake ``binaryninjaui`` (``UIAction``, ``UIActionHandler``, ``Menu``,
 ``UIContext``) lives next to this package for UI plugins; like the real one, it

@@ -11,7 +11,7 @@ check; bracket and parenthesis matching uses precomputed tables instead of
 rescanning.
 
 Known simplifications (documented, deterministic): link labels and reference
-definitions are recognised within one line; list items and block quotes are
+definitions are recognized within one line; list items and block quotes are
 tracked as one stack per line (a block quote inside a list item resets the
 list); Markdown inside HTML blocks is scanned as well.
 """

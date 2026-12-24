@@ -1,10 +1,10 @@
 # Author Devkit
 
-A helper plugin for people who write Binary Ninja plugins. It lints `plugin.json` the way the
-Extension Manager and the official release tools read it, checks a README and the release
-readiness of a plugin repository, and generates new plugin repositories that come with a working
-test kit (a fake `binaryninja` module and tests that run without Binary Ninja). The same checks run
-from a command line, for example in CI.
+Author Devkit lints the `plugin.json` of a Binary Ninja plugin the way the Extension Manager and
+the official release tools read it, checks a README and the release readiness of a plugin
+repository, and generates new plugin repositories that come with a working test kit (a fake
+`binaryninja` module and tests that run without Binary Ninja). The same checks run from a command
+line, for example in CI.
 
 ## Features
 
@@ -45,7 +45,7 @@ goes to the log. Text taken from the checked files is escaped in reports, so a h
 cannot inject markup or remote images.
 
 Severities: an *error* fails the check, a *warning* fails it only with the setting *Treat Warnings
-as Errors* (or `--strict`), and *info* never fails it.
+as Errors* (or `--strict`), and an *info* finding is reported but leaves the verdict unchanged.
 
 ## Installation
 
@@ -172,7 +172,7 @@ dependencies come from `requirements.txt`).
 
 The fake `binaryninja` module that the scaffold writes is the same file this repository's own
 tests run against. It models `PluginCommand` (every registration type, including
-`register_global` and the IL-level ones, with an `invoke` helper that honours `is_valid`),
+`register_global` and the IL-level ones, with an `invoke` helper that honors `is_valid`),
 `Settings` (rejecting a default that does not fit the type, enum or range), logging,
 `BackgroundTaskThread` (run synchronously), prompts and `get_form_input` with every field class and
 scripted answers, reports, `Symbol`, `BinaryReader`/`BinaryWriter`, architectures and platforms,
@@ -345,17 +345,17 @@ heading containing *license*, *licence*, *licensing* or *copyright*.
 - The README scanner implements the parts of CommonMark that matter here: fenced and indented code
   blocks, block quotes and list items as containers, HTML blocks, HTML comments and code spans are
   handled like a renderer does, and images, links and code spans may span the lines of a
-  paragraph. Link labels and reference definitions are recognised within one line, and Markdown
+  paragraph. Link labels and reference definitions are recognized within one line, and Markdown
   inside HTML blocks is scanned as well.
 - Git data is read from the repository files; no git executable is run. Supported: loose and
   packed refs, the reftable ref format, worktrees (`gitdir:` files), loose objects, pack files
   (with deltas) and alternates, SHA-1 and SHA-256 repositories. `plugin.json` and `README.md` are
   read at tags from the checked folder's place in the repository (for a plugin in a subfolder,
   that subfolder), and workflows from the top of the repository; with a `plugin-json` input
-  pointing elsewhere, the report says so. Only the tags in the clone are seen: in a shallow clone,
-  a clone whose remote is set to fetch no tags, a clone with a remote but no tags at all, or a
-  partial clone that lacks a tagged `plugin.json`, a version without a tag is reported as
-  `release-tags-incomplete` (info) rather than as unreleased.
+  pointing elsewhere, the report says so. Only the tags in the clone are seen, so in a shallow
+  clone, a clone whose remote has `tagOpt = --no-tags`, a clone that has a remote but holds zero
+  tags, or a partial clone that lacks a tagged `plugin.json`, an untagged version is reported as
+  `release-tags-incomplete` (info) instead of as unreleased.
 - The release check recognizes workflows that use `Vector35/plugin_actions`, `gh release create`
   or a common release action; it does not run them.
 - `license-name-mismatch` knows the MIT, Apache, GPL, LGPL, AGPL, BSD, ISC, MPL and Unlicense
@@ -363,8 +363,8 @@ heading containing *license*, *licence*, *licensing* or *copyright*.
   version line; other license names are not compared with the LICENSE file.
 - `license-name-not-spdx` checks only the form of an SPDX license expression (identifiers,
   `AND`, `OR`, `WITH`, parentheses and `LicenseRef-` references), as the SPDX specification
-  defines it. The SPDX License List itself is not bundled, so a name of the right form that is not
-  on the list (such as `GPLv3`) is not reported, and deprecated identifiers are not pointed out.
+  defines it. The SPDX License List is not bundled: a well-formed name that is missing from the
+  list (such as `GPLv3`) and a deprecated identifier both pass without a finding.
 - Files have size caps (plugin.json 1 MiB, LICENSE 1 MiB, README 4 MiB of which the first
   1,000,000 characters are scanned, requirements.txt 1 MiB).
 
