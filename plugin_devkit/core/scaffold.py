@@ -81,7 +81,7 @@ ALL_FEATURES: tuple[str, ...] = tuple(FEATURES)
 
 DEFAULT_DESCRIPTION = "Summarize the functions of a binary view"
 DEFAULT_VERSION = "1.0.0"
-DEVKIT_REF = "1.1.2"
+DEVKIT_REF = "1.1.3"
 """The Author Devkit release tag the generated CI checks out, so a generated plugin's CI does not run
 whatever is on the devkit's main branch. It is a version spot: bump it with plugin.json and
 ``plugin_devkit.__version__``."""
